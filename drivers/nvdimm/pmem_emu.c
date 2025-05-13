@@ -32,19 +32,21 @@ static void pmem_emu_remove(struct platform_device *pdev)
 	nvdimm_bus_unregister(nvdimm_bus);
 }
 
-/* FIXME: allocate nd_set per region */
-static struct nd_interleave_set pmem_emu_nd_set = {
-	.cookie1 = 0xfd423b0b671b5172,
-	.cookie2 = 0xaabce8cae35b1d8d,
-};
-
 static int pmem_emu_register_region(struct resource *res,
 				    struct nvdimm *nvdimm,
 				    struct nvdimm_bus *nvdimm_bus)
 {
 	struct nd_mapping_desc mapping;
 	struct nd_region_desc ndr_desc;
+	struct nd_interleave_set *nd_set;
 	int nid = phys_to_target_node(res->start);
+
+	nd_set = kzalloc(sizeof(*nd_set), GFP_KERNEL);
+	if (!nd_set)
+		return -ENOMEM;
+
+	nd_set->cookie1 = get_random_u64();
+	nd_set->cookie2 = nd_set->cookie1;
 
 	memset(&mapping, 0, sizeof(mapping));
 	mapping.nvdimm = nvdimm;
@@ -55,16 +57,19 @@ static int pmem_emu_register_region(struct resource *res,
 	ndr_desc.res = res;
 	ndr_desc.numa_node = numa_map_to_online_node(nid);
 	ndr_desc.target_node = nid;
-
 	ndr_desc.num_mappings = 1;
 	ndr_desc.mapping = &mapping;
-
-	ndr_desc.nd_set = &pmem_emu_nd_set;
+	ndr_desc.nd_set = nd_set;
 
 	/* set_bit(ND_REGION_PAGEMAP, &ndr_desc.flags); */
 	if (!nvdimm_pmem_region_create(nvdimm_bus, &ndr_desc))
-		return -ENXIO;
+		goto err_free_nd_set;
+
 	return 0;
+
+err_free_nd_set:
+	kfree(nd_set);
+	return -ENXIO;
 }
 
 static int pmem_emu_register_dimm(struct resource *res, void *data)
