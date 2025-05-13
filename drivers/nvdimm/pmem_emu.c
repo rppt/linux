@@ -11,94 +11,10 @@
 #include <linux/libnvdimm.h>
 #include <linux/module.h>
 #include <linux/numa.h>
+#include <linux/io.h>
 #include <linux/of.h>
 
 #include <uapi/linux/ndctl.h>
-
-#define NSINDEX_SIG_LEN 16
-#define NSINDEX_ALIGN 256
-
-struct namespace_index {
-	char sig[NSINDEX_SIG_LEN]; /* must be "NAMESPACE_INDEX\0" */
-	u32 flags; /* see flag bits below */
-	u32 seq; /* sequence number for this index */
-	u64 myoff; /* offset of this index in label area */
-	u64 mysize; /* size of this index struct */
-	u64 otheroff; /* offset of other index */
-	u64 labeloff; /* offset of first label slot */
-	u32 nslot; /* total number of label slots */
-	u16 major; /* label area major version */
-	u16 minor; /* label area minor version */
-	u64 checksum; /* Fletcher64 of all fields */
-	/* u8 free[]; /\* bitmap, nlabel bits *\/ */
-/*
- * The size of free[] is rounded up so the total struct size
- * is a multiple of NSINDEX_ALIGN bytes. Any bits this
- * allocates beyond nlabel bits must be zero.
- */
-};
-
-#define NSLABEL_UUID_LEN 16
-#define NSLABEL_NAME_LEN 64
-struct namespace_label {
-	u8 uuid[NSLABEL_UUID_LEN]; /* UUID per RFC 4122 */
-	char name[NSLABEL_NAME_LEN]; /* optional name (NULL-terminated) */
-	u32 flags; /* see flag bits below */
-	u16 nlabel; /* num labels to describe this ns */
-	u16 position; /* labels position in set */
-	u64 isetcookie; /* interleave set cookie */
-	u64 lbasize; /* LBA size in bytes or 0 for pmem */
-	u64 dpa; /* DPA of NVM range on this DIMM */
-	u64 rawsize; /* size of namespace */
-	u32 slot; /* slot of this label in label area */
-	u32 unused; /* must be zero */
-};
-
-#define NSLABEL_COUNT	((SZ_128K - 2 * NSINDEX_ALIGN) / sizeof(struct namespace_label))
-
-struct namespace_label_storage {
-	struct namespace_index ns_idx0;
-	u8 __pad0[NSINDEX_ALIGN - sizeof(struct namespace_index)];
-
-	struct namespace_index ns_idx1;
-	u8 __pad1[NSINDEX_ALIGN - sizeof(struct namespace_index)];
-
-	struct namespace_label labes[NSLABEL_COUNT];
-};
-
-/*
- * Definitions for flags mask for namespace_label struct above.
- */
-#define NSLABEL_FLAG_ROLABEL 0x00000001 /* read-only label */
-#define NSLABEL_FLAG_LOCAL 0x00000002 /* DIMM-local namespace */
-#define NSLABEL_FLAG_BTT 0x00000004 /* namespace contains a BTT */
-#define NSLABEL_FLAG_UPDATING 0x00000008 /* label being updated */
-
-struct namespace_label_storage nsls = {
-	.ns_idx0 = {
-		.sig = "NAMESPACE_INDEX",
-		.seq = 0,
-		.myoff = 0,
-		.mysize = 256,
-		.otheroff = 256,
-		.labeloff = 512,
-		.nslot = NSLABEL_COUNT,
-		.major = 1,
-		.minor = 1,
-	},
-
-	.ns_idx1 = {
-		.sig = "NAMESPACE_INDEX",
-		.seq = 0,
-		.myoff = 256,
-		.mysize = 256,
-		.otheroff = 0,
-		.labeloff = 512,
-		.nslot = NSLABEL_COUNT,
-		.major = 1,
-		.minor = 1,
-	},
-};
 
 #define LABEL_AREA_SIZE	SZ_128K
 
@@ -107,20 +23,11 @@ struct pmem_emu_dimm {
 	void __iomem *label_area;
 };
 
-/* static int pmem_emu_init_label_area(struct pmem_emu_dimm *dimm) */
-/* { */
-/*     dimm->label_area = memremap(dimm->start + dimm->size - LABEL_AREA_SIZE, */
-/*                                LABEL_AREA_SIZE, MEMREMAP_WB); */
-/*     if (!dimm->label_area) */
-/*         return -ENOMEM; */
-
-/*     return 0; */
-/* } */
-
-
 static void pmem_emu_remove(struct platform_device *pdev)
 {
 	struct nvdimm_bus *nvdimm_bus = platform_get_drvdata(pdev);
+
+	/* device_for_each_child(&nvdimm_bus->dev, NULL, child_unregister); */
 
 	nvdimm_bus_unregister(nvdimm_bus);
 }
@@ -142,7 +49,7 @@ static int pmem_emu_register_one_region(struct resource *res,
 	memset(&mapping, 0, sizeof(mapping));
 	mapping.nvdimm = nvdimm;
 	mapping.start = 0;
-	mapping.size = resource_size(res); // XXX: potential overflow?
+	mapping.size = resource_size(res) - LABEL_AREA_SIZE;
 
 	memset(&ndr_desc, 0, sizeof(ndr_desc));
 	ndr_desc.res = res;
@@ -162,6 +69,8 @@ static int pmem_emu_register_one_region(struct resource *res,
 
 static int pmem_emu_register_one(struct resource *res, void *data)
 {
+	resource_size_t start = res->start;
+	resource_size_t size = resource_size(res);
 	unsigned long flags = 0, cmd_mask = 0;
 	struct nvdimm_bus *nvdimm_bus = data;
 	struct pmem_emu_dimm *dimm;
@@ -170,6 +79,11 @@ static int pmem_emu_register_one(struct resource *res, void *data)
 	dimm = kzalloc(sizeof(*dimm), GFP_KERNEL);
 	if (!dimm)
 		return -ENOMEM;
+
+	dimm->label_area = memremap(start + size - LABEL_AREA_SIZE,
+				    LABEL_AREA_SIZE, MEMREMAP_WB);
+	if (!dimm->label_area)
+		goto err_free_dimm;
 
 	set_bit(NDD_LABELING, &flags);
 	set_bit(NDD_REGISTER_SYNC, &flags);
@@ -182,7 +96,7 @@ static int pmem_emu_register_one(struct resource *res, void *data)
 				       NULL, NULL);
 	if (!dimm->nvdimm) {
 		err = -ENOMEM;
-		goto err_free_dimm;
+		goto err_unmap_label;
 	}
 
 	err = pmem_emu_register_one_region(res, dimm->nvdimm, nvdimm_bus);
@@ -193,6 +107,8 @@ static int pmem_emu_register_one(struct resource *res, void *data)
 
 err_remove_nvdimm:
 	nvdimm_delete(dimm->nvdimm);
+err_unmap_label:
+	memunmap(dimm->label_area);
 err_free_dimm:
 	kfree(dimm);
 	return err;
@@ -201,15 +117,17 @@ err_free_dimm:
 static int pmem_emu_cfg_data_get(struct nvdimm *nvdimm, int len,
 				  struct nd_cmd_get_config_data_hdr *hdr)
 {
-	void *in_buf_ptr = (char *)&nsls + hdr->in_offset;
+	struct pmem_emu_dimm *dimm = nvdimm_provider_data(nvdimm);
+	void __iomem *labels = dimm->label_area;
+	void *in_buf_ptr = (char *)labels + hdr->in_offset;
 
 	WARN_ON(len < sizeof(*hdr));
 
 	/* pr_info("===> GET: hdr: %px out: %px off: %x len: %d in_len: %d\n", hdr, hdr->out_buf, hdr->in_offset, len, hdr->in_length); */
 
 	len = hdr->in_length; /* - sizeof(*hdr); */
-	if (hdr->in_offset + hdr->in_length > sizeof(nsls))
-		len = sizeof(nsls) - hdr->in_offset;
+	if (hdr->in_offset + hdr->in_length > LABEL_AREA_SIZE)
+		len = LABEL_AREA_SIZE - hdr->in_offset;
 
 	/* pr_info("===> GET: out: %px in: %px len: %x\n", hdr->out_buf, in_buf_ptr, len); */
 	memcpy(hdr->out_buf, in_buf_ptr, len);
@@ -220,15 +138,17 @@ static int pmem_emu_cfg_data_get(struct nvdimm *nvdimm, int len,
 static int pmem_emu_cfg_data_set(struct nvdimm *nvdimm, int len,
 				  struct nd_cmd_set_config_hdr *hdr)
 {
-	void *out_buf_ptr = (char *)&nsls + hdr->in_offset;
+	struct pmem_emu_dimm *dimm = nvdimm_provider_data(nvdimm);
+	void __iomem *labels = dimm->label_area;
+	void *out_buf_ptr = (char *)labels + hdr->in_offset;
 
 	WARN_ON(len < sizeof(*hdr));
 
 	/* pr_info("===> SET: hdr: %px out: %px off: %x len: %d in_len: %d\n", hdr, hdr->in_buf, hdr->in_offset, len, hdr->in_length); */
 
 	len = hdr->in_length; /* - sizeof(*hdr); */
-	if (hdr->in_offset + hdr->in_length > sizeof(nsls))
-		len = sizeof(nsls) - hdr->in_offset;
+	if (hdr->in_offset + hdr->in_length > LABEL_AREA_SIZE)
+		len = LABEL_AREA_SIZE - hdr->in_offset;
 
 	/* pr_info("===> SET: out: %px in: %px len: %x\n", hdr->in_buf, out_buf_ptr, len); */
 	memcpy(out_buf_ptr, hdr->in_buf, len);
