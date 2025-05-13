@@ -20,7 +20,7 @@
 
 struct pmem_emu_dimm {
 	struct nvdimm *nvdimm;
-	void __iomem *label_area;
+	void *label_area;
 };
 
 static void pmem_emu_remove(struct platform_device *pdev)
@@ -38,7 +38,7 @@ static struct nd_interleave_set pmem_emu_nd_set = {
 	.cookie2 = 0xaabce8cae35b1d8d,
 };
 
-static int pmem_emu_register_one_region(struct resource *res,
+static int pmem_emu_register_region(struct resource *res,
 				    struct nvdimm *nvdimm,
 				    struct nvdimm_bus *nvdimm_bus)
 {
@@ -67,7 +67,7 @@ static int pmem_emu_register_one_region(struct resource *res,
 	return 0;
 }
 
-static int pmem_emu_register_one(struct resource *res, void *data)
+static int pmem_emu_register_dimm(struct resource *res, void *data)
 {
 	resource_size_t start = res->start;
 	resource_size_t size = resource_size(res);
@@ -90,16 +90,15 @@ static int pmem_emu_register_one(struct resource *res, void *data)
 	set_bit(ND_CMD_GET_CONFIG_SIZE, &cmd_mask);
 	set_bit(ND_CMD_GET_CONFIG_DATA, &cmd_mask);
 	set_bit(ND_CMD_SET_CONFIG_DATA, &cmd_mask);
-	dimm->nvdimm = __nvdimm_create(nvdimm_bus, dimm,
-				       /* dimm_attribute_groups */ NULL,
-				       flags, cmd_mask, 0, NULL, "pmem-emu",
-				       NULL, NULL);
+	dimm->nvdimm = nvdimm_create(nvdimm_bus, dimm,
+				     /* dimm_attribute_groups */ NULL,
+				     flags, cmd_mask, 0, NULL);
 	if (!dimm->nvdimm) {
 		err = -ENOMEM;
 		goto err_unmap_label;
 	}
 
-	err = pmem_emu_register_one_region(res, dimm->nvdimm, nvdimm_bus);
+	err = pmem_emu_register_region(res, dimm->nvdimm, nvdimm_bus);
 	if (err)
 		goto err_remove_nvdimm;
 
@@ -114,44 +113,51 @@ err_free_dimm:
 	return err;
 }
 
-static int pmem_emu_cfg_data_get(struct nvdimm *nvdimm, int len,
-				  struct nd_cmd_get_config_data_hdr *hdr)
+static int pmem_emu_get_config_size(struct nvdimm *nvdimm, int buf_len,
+				    struct nd_cmd_get_config_size *cmd)
 {
-	struct pmem_emu_dimm *dimm = nvdimm_provider_data(nvdimm);
-	void __iomem *labels = dimm->label_area;
-	void *in_buf_ptr = (char *)labels + hdr->in_offset;
+	if (sizeof(*cmd) > buf_len)
+		return -EINVAL;
 
-	WARN_ON(len < sizeof(*hdr));
-
-	/* pr_info("===> GET: hdr: %px out: %px off: %x len: %d in_len: %d\n", hdr, hdr->out_buf, hdr->in_offset, len, hdr->in_length); */
-
-	len = hdr->in_length; /* - sizeof(*hdr); */
-	if (hdr->in_offset + hdr->in_length > LABEL_AREA_SIZE)
-		len = LABEL_AREA_SIZE - hdr->in_offset;
-
-	/* pr_info("===> GET: out: %px in: %px len: %x\n", hdr->out_buf, in_buf_ptr, len); */
-	memcpy(hdr->out_buf, in_buf_ptr, len);
+	*cmd = (struct nd_cmd_get_config_size){
+		.status = 0,
+		.config_size = LABEL_AREA_SIZE,
+		.max_xfer = 8,
+	};
 
 	return 0;
 }
 
-static int pmem_emu_cfg_data_set(struct nvdimm *nvdimm, int len,
-				  struct nd_cmd_set_config_hdr *hdr)
+static int pmem_emu_get_config_data(struct nvdimm *nvdimm, int buf_len,
+				    struct nd_cmd_get_config_data_hdr *cmd)
 {
 	struct pmem_emu_dimm *dimm = nvdimm_provider_data(nvdimm);
-	void __iomem *labels = dimm->label_area;
-	void *out_buf_ptr = (char *)labels + hdr->in_offset;
 
-	WARN_ON(len < sizeof(*hdr));
+	if (sizeof(*cmd) > buf_len)
+		return -EINVAL;
+	if (struct_size(cmd, out_buf, cmd->in_length) > buf_len)
+		return -EINVAL;
+	if (cmd->in_offset + cmd->in_length > LABEL_AREA_SIZE)
+		return -EINVAL;
 
-	/* pr_info("===> SET: hdr: %px out: %px off: %x len: %d in_len: %d\n", hdr, hdr->in_buf, hdr->in_offset, len, hdr->in_length); */
+	memcpy(cmd->out_buf, dimm->label_area + cmd->in_offset, buf_len);
 
-	len = hdr->in_length; /* - sizeof(*hdr); */
-	if (hdr->in_offset + hdr->in_length > LABEL_AREA_SIZE)
-		len = LABEL_AREA_SIZE - hdr->in_offset;
+	return 0;
+}
 
-	/* pr_info("===> SET: out: %px in: %px len: %x\n", hdr->in_buf, out_buf_ptr, len); */
-	memcpy(out_buf_ptr, hdr->in_buf, len);
+static int pmem_emu_set_config_data(struct nvdimm *nvdimm, int buf_len,
+				    struct nd_cmd_set_config_hdr *cmd)
+{
+	struct pmem_emu_dimm *dimm = nvdimm_provider_data(nvdimm);
+
+	if (sizeof(*cmd) > buf_len)
+		return -EINVAL;
+	if (struct_size(cmd, in_buf, cmd->in_length) > buf_len)
+		return -EINVAL;
+	if (cmd->in_offset + cmd->in_length > LABEL_AREA_SIZE)
+		return -EINVAL;
+
+	memcpy(dimm->label_area + cmd->in_offset, cmd->in_buf, buf_len);
 
 	return 0;
 }
@@ -164,27 +170,13 @@ static int pmem_emu_nvdimm_ctl(struct nvdimm *nvdimm, unsigned int cmd,
 	if (!test_bit(cmd, &cmd_mask))
 		return -ENOTTY;
 
-	/* dump_stack(); */
-
 	switch (cmd) {
 	case ND_CMD_GET_CONFIG_SIZE:
-		struct nd_cmd_get_config_size cfg = {
-			.status = 0,
-			.config_size = SZ_128K,
-			.max_xfer = 8,
-		};
-
-		memcpy(buf, &cfg, min(sizeof(cfg), buf_len));
-		/* pr_info("===> %s: GET_CONFIG_SIZE\n", __func__); */
-		return 0;
+		return pmem_emu_get_config_size(nvdimm, buf_len, buf);
 	case ND_CMD_GET_CONFIG_DATA:
-		/* pr_info("===> %s: GET_CONFIG_DATA: %d\n", __func__, buf_len); */
-		return pmem_emu_cfg_data_get(nvdimm, buf_len, buf);
-		/* print_hex_dump(KERN_INFO, "nvdimm in  ", DUMP_PREFIX_OFFSET, */
-		/* 	       4, 4, buf, min_t(u32, 256, buf_len), true); */
+		return pmem_emu_get_config_data(nvdimm, buf_len, buf);
 	case ND_CMD_SET_CONFIG_DATA:
-		/* pr_info("===> %s: SET_CONFIG_DATA\n", __func__); */
-		return pmem_emu_cfg_data_set(nvdimm, buf_len, buf);
+		return pmem_emu_set_config_data(nvdimm, buf_len, buf);
 	default:
 		return -ENOTTY;
 	}
@@ -205,23 +197,13 @@ static int pmem_emu_ctl(struct nvdimm_bus_descriptor *nd_desc,
 	return pmem_emu_nvdimm_ctl(nvdimm, cmd, buf, buf_len);
 }
 
-static void pmem_dump_resource(struct resource *res)
-{
-	pr_info("===> resource: %s at %llx-%llx\n", res->name, res->start, res->end);
-	pr_info("===> size: %llx, type: %lx\n", resource_size(res), resource_type(res));
-	pr_info("===> raw flags: %lx, desc %lx\n", res->flags, res->desc);
-}
-
 static int pmem_emu_probe_of(struct platform_device *pdev,
 			     struct nvdimm_bus *bus, struct device_node *np)
 {
 	int err;
 
 	for (int i = 0; i < pdev->num_resources; i++) {
-		struct resource *res = &pdev->resource[i];
-
-		pmem_dump_resource(res);
-		err = pmem_emu_register_one(res, bus);
+		err = pmem_emu_register_dimm(&pdev->resource[i], bus);
 		if (err)
 			goto err_unregister;
 	}
@@ -258,7 +240,7 @@ static int pmem_emu_probe(struct platform_device *pdev)
 	else
 		rc = walk_iomem_res_desc(IORES_DESC_PERSISTENT_MEMORY_LEGACY,
 					 IORESOURCE_MEM, 0, -1, nvdimm_bus,
-					 pmem_emu_register_one);
+					 pmem_emu_register_dimm);
 	if (rc)
 		goto err;
 
