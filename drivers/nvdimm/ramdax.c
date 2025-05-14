@@ -18,12 +18,12 @@
 
 #define LABEL_AREA_SIZE	SZ_128K
 
-struct pmem_emu_dimm {
+struct ramdax_dimm {
 	struct nvdimm *nvdimm;
 	void *label_area;
 };
 
-static void pmem_emu_remove(struct platform_device *pdev)
+static void ramdax_remove(struct platform_device *pdev)
 {
 	struct nvdimm_bus *nvdimm_bus = platform_get_drvdata(pdev);
 
@@ -32,7 +32,7 @@ static void pmem_emu_remove(struct platform_device *pdev)
 	nvdimm_bus_unregister(nvdimm_bus);
 }
 
-static int pmem_emu_register_region(struct resource *res,
+static int ramdax_register_region(struct resource *res,
 				    struct nvdimm *nvdimm,
 				    struct nvdimm_bus *nvdimm_bus)
 {
@@ -72,13 +72,13 @@ err_free_nd_set:
 	return -ENXIO;
 }
 
-static int pmem_emu_register_dimm(struct resource *res, void *data)
+static int ramdax_register_dimm(struct resource *res, void *data)
 {
 	resource_size_t start = res->start;
 	resource_size_t size = resource_size(res);
 	unsigned long flags = 0, cmd_mask = 0;
 	struct nvdimm_bus *nvdimm_bus = data;
-	struct pmem_emu_dimm *dimm;
+	struct ramdax_dimm *dimm;
 	int err;
 
 	dimm = kzalloc(sizeof(*dimm), GFP_KERNEL);
@@ -103,7 +103,7 @@ static int pmem_emu_register_dimm(struct resource *res, void *data)
 		goto err_unmap_label;
 	}
 
-	err = pmem_emu_register_region(res, dimm->nvdimm, nvdimm_bus);
+	err = ramdax_register_region(res, dimm->nvdimm, nvdimm_bus);
 	if (err)
 		goto err_remove_nvdimm;
 
@@ -118,7 +118,7 @@ err_free_dimm:
 	return err;
 }
 
-static int pmem_emu_get_config_size(struct nvdimm *nvdimm, int buf_len,
+static int ramdax_get_config_size(struct nvdimm *nvdimm, int buf_len,
 				    struct nd_cmd_get_config_size *cmd)
 {
 	if (sizeof(*cmd) > buf_len)
@@ -133,10 +133,10 @@ static int pmem_emu_get_config_size(struct nvdimm *nvdimm, int buf_len,
 	return 0;
 }
 
-static int pmem_emu_get_config_data(struct nvdimm *nvdimm, int buf_len,
+static int ramdax_get_config_data(struct nvdimm *nvdimm, int buf_len,
 				    struct nd_cmd_get_config_data_hdr *cmd)
 {
-	struct pmem_emu_dimm *dimm = nvdimm_provider_data(nvdimm);
+	struct ramdax_dimm *dimm = nvdimm_provider_data(nvdimm);
 
 	if (sizeof(*cmd) > buf_len)
 		return -EINVAL;
@@ -150,10 +150,10 @@ static int pmem_emu_get_config_data(struct nvdimm *nvdimm, int buf_len,
 	return 0;
 }
 
-static int pmem_emu_set_config_data(struct nvdimm *nvdimm, int buf_len,
+static int ramdax_set_config_data(struct nvdimm *nvdimm, int buf_len,
 				    struct nd_cmd_set_config_hdr *cmd)
 {
-	struct pmem_emu_dimm *dimm = nvdimm_provider_data(nvdimm);
+	struct ramdax_dimm *dimm = nvdimm_provider_data(nvdimm);
 
 	if (sizeof(*cmd) > buf_len)
 		return -EINVAL;
@@ -167,7 +167,7 @@ static int pmem_emu_set_config_data(struct nvdimm *nvdimm, int buf_len,
 	return 0;
 }
 
-static int pmem_emu_nvdimm_ctl(struct nvdimm *nvdimm, unsigned int cmd,
+static int ramdax_nvdimm_ctl(struct nvdimm *nvdimm, unsigned int cmd,
 			       void *buf, unsigned int buf_len)
 {
 	unsigned long cmd_mask = nvdimm_cmd_mask(nvdimm);
@@ -177,17 +177,17 @@ static int pmem_emu_nvdimm_ctl(struct nvdimm *nvdimm, unsigned int cmd,
 
 	switch (cmd) {
 	case ND_CMD_GET_CONFIG_SIZE:
-		return pmem_emu_get_config_size(nvdimm, buf_len, buf);
+		return ramdax_get_config_size(nvdimm, buf_len, buf);
 	case ND_CMD_GET_CONFIG_DATA:
-		return pmem_emu_get_config_data(nvdimm, buf_len, buf);
+		return ramdax_get_config_data(nvdimm, buf_len, buf);
 	case ND_CMD_SET_CONFIG_DATA:
-		return pmem_emu_set_config_data(nvdimm, buf_len, buf);
+		return ramdax_set_config_data(nvdimm, buf_len, buf);
 	default:
 		return -ENOTTY;
 	}
 }
 
-static int pmem_emu_ctl(struct nvdimm_bus_descriptor *nd_desc,
+static int ramdax_ctl(struct nvdimm_bus_descriptor *nd_desc,
 			 struct nvdimm *nvdimm, unsigned int cmd, void *buf,
 			 unsigned int buf_len, int *cmd_rc)
 {
@@ -199,16 +199,16 @@ static int pmem_emu_ctl(struct nvdimm_bus_descriptor *nd_desc,
 
 	if (!nvdimm)
 		return -ENOTTY;
-	return pmem_emu_nvdimm_ctl(nvdimm, cmd, buf, buf_len);
+	return ramdax_nvdimm_ctl(nvdimm, cmd, buf, buf_len);
 }
 
-static int pmem_emu_probe_of(struct platform_device *pdev,
+static int ramdax_probe_of(struct platform_device *pdev,
 			     struct nvdimm_bus *bus, struct device_node *np)
 {
 	int err;
 
 	for (int i = 0; i < pdev->num_resources; i++) {
-		err = pmem_emu_register_dimm(&pdev->resource[i], bus);
+		err = ramdax_register_dimm(&pdev->resource[i], bus);
 		if (err)
 			goto err_unregister;
 	}
@@ -220,7 +220,7 @@ err_unregister:
 	return err;
 }
 
-static int pmem_emu_probe(struct platform_device *pdev)
+static int ramdax_probe(struct platform_device *pdev)
 {
 	static struct nvdimm_bus_descriptor nd_desc;
 	struct device *dev = &pdev->dev;
@@ -230,9 +230,9 @@ static int pmem_emu_probe(struct platform_device *pdev)
 
 	pr_info("===> %s\n", __func__);
 
-	nd_desc.provider_name = "pmem_emu";
+	nd_desc.provider_name = "ramdax";
 	nd_desc.module = THIS_MODULE;
-	nd_desc.ndctl = pmem_emu_ctl;
+	nd_desc.ndctl = ramdax_ctl;
 	nvdimm_bus = nvdimm_bus_register(dev, &nd_desc);
 	if (!nvdimm_bus)
 		goto err;
@@ -241,11 +241,11 @@ static int pmem_emu_probe(struct platform_device *pdev)
 
 	np = dev_of_node(&pdev->dev);
 	if (np)
-		rc = pmem_emu_probe_of(pdev, nvdimm_bus, np);
+		rc = ramdax_probe_of(pdev, nvdimm_bus, np);
 	else
 		rc = walk_iomem_res_desc(IORES_DESC_PERSISTENT_MEMORY_LEGACY,
 					 IORESOURCE_MEM, 0, -1, nvdimm_bus,
-					 pmem_emu_register_dimm);
+					 ramdax_register_dimm);
 	if (rc)
 		goto err;
 
@@ -259,25 +259,25 @@ err:
 }
 
 #ifdef CONFIG_OF
-static const struct of_device_id pmem_emu_of_matches[] = {
+static const struct of_device_id ramdax_of_matches[] = {
 	{ .compatible = "pmem-region", },
 	{ },
 };
-MODULE_DEVICE_TABLE(of, pmem_emu_of_matches);
+MODULE_DEVICE_TABLE(of, ramdax_of_matches);
 #endif
 
-static struct platform_driver pmem_emu_driver = {
-	.probe = pmem_emu_probe,
-	.remove = pmem_emu_remove,
+static struct platform_driver ramdax_driver = {
+	.probe = ramdax_probe,
+	.remove = ramdax_remove,
 	.driver = {
 		.name = "e820_pmem",
-		.of_match_table = of_match_ptr(pmem_emu_of_matches),
+		.of_match_table = of_match_ptr(ramdax_of_matches),
 	},
 };
 
-module_platform_driver(pmem_emu_driver);
+module_platform_driver(ramdax_driver);
 
-MODULE_ALIAS("platform:pmem_emu*");
+MODULE_ALIAS("platform:ramdax*");
 MODULE_DESCRIPTION("NVDIMM support for e820 type-12 memory and OF pmem-dimm");
 MODULE_LICENSE("GPL v2");
 MODULE_AUTHOR("Microsoft Corporation");
