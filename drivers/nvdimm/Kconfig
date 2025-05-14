@@ -97,6 +97,16 @@ config OF_PMEM
 
 	  Select Y if unsure.
 
+config RAMDAX
+	tristate "Support persistent memory on RAM carveouts"
+	depends on OF || (X86 && X86_PMEM_LEGACY=n)
+	select X86_PMEM_LEGACY_DEVICE
+	default LIBNVDIMM
+	help
+	  Allows creation of "peristent" memory devices on RAM carveouts.
+
+	  Select Y if unsure.
+
 config NVDIMM_KEYS
 	def_bool y
 	depends on ENCRYPTED_KEYS
