@@ -34,7 +34,6 @@
 #include <linux/slab.h>
 #include <linux/cacheinfo.h>
 #include <linux/rcuwait.h>
-#include <linux/direct-map.h>
 
 struct mempolicy;
 struct anon_vma;
