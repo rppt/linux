@@ -636,7 +636,7 @@ static int s5pc110_read_bufferram(struct mtd_info *mtd, int area,
 		goto normal;
 
 	/* Handle vmalloc address */
-	if (buf >= high_memory) {
+	if (is_vmalloc_addr(buf)) {
 		struct page *page;
 
 		if (((size_t) buf & PAGE_MASK) !=
