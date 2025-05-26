@@ -443,7 +443,7 @@ static int lpc32xx_read_page(struct nand_chip *chip, uint8_t *buf,
 	uint8_t *dma_buf;
 	bool dma_mapped;
 
-	if ((void *)buf <= high_memory) {
+	if (!is_vmalloc_addr(buf)) {
 		dma_buf = buf;
 		dma_mapped = true;
 	} else {
@@ -508,7 +508,7 @@ static int lpc32xx_write_page_lowlevel(struct nand_chip *chip,
 	int res;
 	int i, j;
 
-	if (use_dma && (void *)buf >= high_memory) {
+	if (use_dma && is_vmalloc_addr(buf)) {
 		dma_buf = host->dma_buf;
 		memcpy(dma_buf, buf, mtd->writesize);
 	}

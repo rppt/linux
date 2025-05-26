@@ -495,7 +495,7 @@ static int lpc32xx_xfer(struct mtd_info *mtd, uint8_t *buf, int eccsubpages,
 	uint8_t *dma_buf;
 	bool dma_mapped;
 
-	if ((void *)buf <= high_memory) {
+	if (!is_vmalloc_addr(buf)) {
 		dma_buf = buf;
 		dma_mapped = true;
 	} else {
