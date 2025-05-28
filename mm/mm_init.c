@@ -47,11 +47,30 @@ EXPORT_SYMBOL(mem_map);
 #endif
 
 /*
- * high_memory defines the upper bound on direct map memory, then end
- * of ZONE_NORMAL.
+ * high_memory defines the upper bound on direct map memory.
+ * It is the first virtual address above the direct map for coldplug memory.
  */
 void *high_memory;
 EXPORT_SYMBOL(high_memory);
+
+/**
+ * direct_map_end_phys: get the first physical address above the direct map
+ *
+ * For HIGHMEM configurations this also will be the start of ZONE_HIGHMEM.
+ *
+ * return: physical address above the direct map
+ */
+phys_addr_t direct_map_end_phys(void)
+{
+	/*
+	 * We can't use __pa(high_memory) directly, since high_memory
+	 * isn't a valid direct map VA, and DEBUG_VIRTUAL will (validly)
+	 * complain. Find the boundary by adding one to the last valid
+	 * address.
+	 */
+	return __pa(high_memory - 1) + 1;
+}
+EXPORT_SYMBOL_GPL(direct_map_end_phys);
 
 #ifdef CONFIG_DEBUG_MEMORY_INIT
 int __meminitdata mminit_loglevel;

@@ -69,6 +69,8 @@ static inline void totalram_pages_add(long count)
 
 extern void * high_memory;
 
+phys_addr_t direct_map_end_phys(void);
+
 #ifdef CONFIG_SYSCTL
 extern int sysctl_legacy_va_layout;
 #else
