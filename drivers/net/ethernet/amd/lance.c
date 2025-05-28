@@ -398,7 +398,7 @@ static int __init do_lance_probe(struct net_device *dev)
 	unsigned int *port;
 	int result;
 
-	if (high_memory <= phys_to_virt(16*1024*1024))
+	if (direct_map_end_phys() <= SZ_16M)
 		lance_need_isa_bounce_buffers = 0;
 
 	for (port = lance_portlist; *port; port++) {
