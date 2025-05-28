@@ -372,7 +372,7 @@ void __init swiotlb_init_remap(bool addressing_limit, unsigned int flags,
 	if (!remap)
 		io_tlb_default_mem.can_grow = true;
 	if (flags & SWIOTLB_ANY)
-		io_tlb_default_mem.phys_limit = virt_to_phys(high_memory - 1);
+		io_tlb_default_mem.phys_limit = direct_map_end_phys() - 1;
 	else
 		io_tlb_default_mem.phys_limit = ARCH_LOW_ADDRESS_LIMIT;
 #endif
@@ -454,7 +454,7 @@ int swiotlb_init_late(size_t size, gfp_t gfp_mask,
 	else if (IS_ENABLED(CONFIG_ZONE_DMA32) && (gfp_mask & __GFP_DMA32))
 		io_tlb_default_mem.phys_limit = max(DMA_BIT_MASK(32), zone_dma_limit);
 	else
-		io_tlb_default_mem.phys_limit = virt_to_phys(high_memory - 1);
+		io_tlb_default_mem.phys_limit = direct_map_end_phys() - 1;
 #endif
 
 	if (!default_nareas)
