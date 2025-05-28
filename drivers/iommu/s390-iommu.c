@@ -1097,7 +1097,7 @@ static int __init s390_iommu_init(void)
 	int rc;
 
 	iommu_dma_forcedac = true;
-	s390_iommu_aperture = (u64)virt_to_phys(high_memory);
+	s390_iommu_aperture = direct_map_end_phys();
 	if (!s390_iommu_aperture_factor)
 		s390_iommu_aperture = ULONG_MAX;
 	else
