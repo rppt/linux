@@ -2,10 +2,10 @@
 #
 # Most simple Linux kernel subsystems can be tested with this target
 # test setup. For more elaborates tests look for a topic branch under the
-# kdevops-ci tree. For example to test a filesystem look at the fstests
+# mm-ci-ci tree. For example to test a filesystem look at the fstests
 # branch.
 
-name: Run generic kdevops CI tests
+name: Run generic mm-ci CI tests
 
 on:
   push:
@@ -19,13 +19,40 @@ jobs:
     uses: ./.github/workflows/mm-ci-init.yml
     secrets: inherit
 
-  run-tests:
+  base-config:
     needs: setup
-    name: Run CI tests
+    name: Create base kernel configuration
     runs-on: [self-hosted, Linux, X64]
     steps:
-      - name: Run CI tests
+      - name: Create base kernel configuration
+        run: |
+          set -x
+          pwd
+          cd devops/linux
+          echo "CONFIG_DEBUG_VM=y" > mm-ci.config
+          echo "CONFIG_TRANSPARENT_HUGEPAGE=y" >> mm-ci.config
+          echo "CONFIG_USERFAULTFD=y" >> mm-ci.config
+          echo "CONFIG_HUGETLBFS=y" >> mm-ci.config
+
+  build:
+    needs: base-config
+    name: Build kernel
+    runs-on: [self-hosted, Linux, X64]
+    steps:
+      - name: Build kernel
         run: |
           cd devops/linux
-          make defconfig
+          vng --build --config mm-ci.config --verbose
+          cd tools/testing/selftests/mm
+          make -k -j$(nproc)
+
+  run-tests:
+    needs: build
+    name: Run selftests
+    runs-on: [self-hosted, Linux, X64]
+    steps:
+      - name: Run selftests
+        run: |
+          cd devops/linux
+          vng --exec "cd tools/testing/selftests/mm; sudo ./run_vmtests.sh"
           echo "ok" > ci.result
