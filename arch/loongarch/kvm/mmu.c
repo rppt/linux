@@ -113,7 +113,7 @@ kvm_pte_t *kvm_pgd_alloc(void)
 {
 	kvm_pte_t *pgd;
 
-	pgd = (kvm_pte_t *)__get_free_pages(GFP_KERNEL, 0);
+	pgd = kmalloc(PAGE_SIZE, GFP_KERNEL);
 	if (pgd)
 		pgd_init((void *)pgd);
 
@@ -319,7 +319,7 @@ static void kvm_flush_range(struct kvm *kvm, gfn_t start_gfn, gfn_t end_gfn, int
 	 */
 	list_for_each_safe(pos, temp, &ctx.list) {
 		list_del(pos);
-		free_page((unsigned long)pos);
+		kfree((void *)(unsigned long)pos);
 	}
 }
 
