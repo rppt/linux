@@ -138,10 +138,9 @@ int kvm_s390_pv_destroy_cpu(struct kvm_vcpu *vcpu, u16 *rc, u16 *rrc)
 
 	/* Intended memory leak for something that should never happen. */
 	if (!cc)
-		free_pages(vcpu->arch.pv.stor_base,
-			   get_order(uv_info.guest_cpu_stor_len));
+		kfree((void *)vcpu->arch.pv.stor_base));
 
-	free_page((unsigned long)sida_addr(vcpu->arch.sie_block));
+	kfree((void *)(unsigned long)sida_addr(vcpu->arch.sie_block));
 	vcpu->arch.sie_block->pv_handle_cpu = 0;
 	vcpu->arch.sie_block->pv_handle_config = 0;
 	memset(&vcpu->arch.pv, 0, sizeof(vcpu->arch.pv));
@@ -183,8 +182,7 @@ int kvm_s390_pv_create_cpu(struct kvm_vcpu *vcpu, u16 *rc, u16 *rrc)
 	/* Alloc Secure Instruction Data Area Designation */
 	sida_addr = (void *)__get_free_page(GFP_KERNEL_ACCOUNT | __GFP_ZERO);
 	if (!sida_addr) {
-		free_pages(vcpu->arch.pv.stor_base,
-			   get_order(uv_info.guest_cpu_stor_len));
+		kfree((void *)vcpu->arch.pv.stor_base));
 		return -ENOMEM;
 	}
 	vcpu->arch.sie_block->sidad = virt_to_phys(sida_addr);
@@ -217,8 +215,7 @@ int kvm_s390_pv_create_cpu(struct kvm_vcpu *vcpu, u16 *rc, u16 *rrc)
 static void kvm_s390_pv_dealloc_vm(struct kvm *kvm)
 {
 	vfree(kvm->arch.pv.stor_var);
-	free_pages(kvm->arch.pv.stor_base,
-		   get_order(uv_info.guest_base_stor_len));
+	kfree((void *)kvm->arch.pv.stor_base));
 	kvm_s390_clear_pv_state(kvm);
 }
 
@@ -229,7 +226,7 @@ static int kvm_s390_pv_alloc_vm(struct kvm *kvm)
 	unsigned long npages = 0, vlen = 0;
 
 	kvm->arch.pv.stor_var = NULL;
-	kvm->arch.pv.stor_base = __get_free_pages(GFP_KERNEL_ACCOUNT, get_order(base));
+	kvm->arch.pv.stor_base =kmalloc(PAGE_SIZE << (get_order(base), GFP_KERNEL_ACCOUNT));
 	if (!kvm->arch.pv.stor_base)
 		return -ENOMEM;
 
@@ -291,8 +288,8 @@ static int kvm_s390_pv_dispose_one_leftover(struct kvm *kvm,
 	 * This can only happen in case of a serious KVM or hardware bug; it
 	 * is not expected to happen in normal operation.
 	 */
-	free_pages(leftover->stor_base, get_order(uv_info.guest_base_stor_len));
-	free_pages(leftover->old_gmap_table, CRST_ALLOC_ORDER);
+	kfree((void *)leftover->stor_base));
+	kfree((void *)leftover->old_gmap_table);
 	vfree(leftover->stor_var);
 done_fast:
 	atomic_dec(&kvm->mm->context.protected_count);
