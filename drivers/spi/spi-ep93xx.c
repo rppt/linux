@@ -575,7 +575,7 @@ static int ep93xx_spi_setup_dma(struct device *dev, struct ep93xx_spi *espi)
 {
 	int ret;
 
-	espi->zeropage = (void *)get_zeroed_page(GFP_KERNEL);
+	espi->zeropage = kzalloc(PAGE_SIZE, GFP_KERNEL);
 	if (!espi->zeropage)
 		return -ENOMEM;
 
@@ -597,7 +597,7 @@ fail_release_rx:
 	dma_release_channel(espi->dma_rx);
 	espi->dma_rx = NULL;
 fail_free_page:
-	free_page((unsigned long)espi->zeropage);
+	kfree((void *)(unsigned long)espi->zeropage);
 
 	return ret;
 }
@@ -614,7 +614,7 @@ static void ep93xx_spi_release_dma(struct ep93xx_spi *espi)
 	}
 
 	if (espi->zeropage)
-		free_page((unsigned long)espi->zeropage);
+		kfree((void *)(unsigned long)espi->zeropage);
 }
 
 static int ep93xx_spi_probe(struct platform_device *pdev)
