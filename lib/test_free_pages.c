@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0+
 /*
- * test_free_pages.c: Check that free_pages() doesn't leak memory
+ * test_free_pages.c: Check that kfree((void *)) doesn't leak memory
  * Copyright (c) 2020 Oracle
  * Author: Matthew Wilcox <willy@infradead.org>
  */
@@ -16,12 +16,12 @@ static void test_free_pages(gfp_t gfp)
 	unsigned int i;
 
 	for (i = 0; i < 1000 * 1000; i++) {
-		unsigned long addr = __get_free_pages(gfp, 3);
+		unsigned long addr =kmalloc(PAGE_SIZE << (3));
 		struct page *page = virt_to_page((void *)addr);
 
 		/* Simulate page cache getting a speculative reference */
 		get_page(page);
-		free_pages(addr, 3);
+		kfree((void *)addr);
 		put_page(page);
 	}
 }
