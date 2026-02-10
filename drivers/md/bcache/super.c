@@ -1684,7 +1684,7 @@ static CLOSURE_CALLBACK(cache_set_free)
 
 	mutex_lock(&bch_register_lock);
 	bch_bset_sort_state_free(&c->sort);
-	free_pages((unsigned long) c->uuids, ilog2(meta_bucket_pages(&c->cache->sb)));
+	kfree((void *)(unsigned long) c->uuids)));
 
 	ca = c->cache;
 	if (ca) {
@@ -1858,7 +1858,7 @@ void bch_cache_set_unregister(struct cache_set *c)
 }
 
 #define alloc_meta_bucket_pages(gfp, sb)		\
-	((void *) __get_free_pages(__GFP_ZERO|__GFP_COMP|gfp, ilog2(meta_bucket_pages(sb))))
+	kzalloc(PAGE_SIZE << (ilog2(meta_bucket_pages(sb), __GFP_COMP|gfp))))
 
 struct cache_set *bch_cache_set_alloc(struct cache_sb *sb)
 {
@@ -2214,7 +2214,7 @@ void bch_cache_release(struct kobject *kobj)
 		ca->set->cache = NULL;
 	}
 
-	free_pages((unsigned long) ca->disk_buckets, ilog2(meta_bucket_pages(&ca->sb)));
+	kfree((void *)(unsigned long) ca->disk_buckets)));
 	kfree(ca->prio_buckets);
 	vfree(ca->buckets);
 
