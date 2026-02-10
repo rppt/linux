@@ -1822,8 +1822,8 @@ static void kvm_mmu_free_shadow_page(struct kvm_mmu_page *sp)
 
 	hlist_del(&sp->hash_link);
 	list_del(&sp->link);
-	free_page((unsigned long)sp->spt);
-	free_page((unsigned long)sp->shadowed_translation);
+	kfree((void *)(unsigned long)sp->spt);
+	kfree((void *)(unsigned long)sp->shadowed_translation);
 	kmem_cache_free(mmu_page_header_cache, sp);
 }
 
@@ -4210,17 +4210,17 @@ static int mmu_alloc_special_roots(struct kvm_vcpu *vcpu)
 	 * Unlike 32-bit NPT, the PDP table doesn't need to be in low mem, and
 	 * doesn't need to be decrypted.
 	 */
-	pae_root = (void *)get_zeroed_page(GFP_KERNEL_ACCOUNT);
+	pae_root = kzalloc(PAGE_SIZE, GFP_KERNEL_ACCOUNT);
 	if (!pae_root)
 		return -ENOMEM;
 
 #ifdef CONFIG_X86_64
-	pml4_root = (void *)get_zeroed_page(GFP_KERNEL_ACCOUNT);
+	pml4_root = kzalloc(PAGE_SIZE, GFP_KERNEL_ACCOUNT);
 	if (!pml4_root)
 		goto err_pml4;
 
 	if (need_pml5) {
-		pml5_root = (void *)get_zeroed_page(GFP_KERNEL_ACCOUNT);
+		pml5_root = kzalloc(PAGE_SIZE, GFP_KERNEL_ACCOUNT);
 		if (!pml5_root)
 			goto err_pml5;
 	}
@@ -4234,9 +4234,9 @@ static int mmu_alloc_special_roots(struct kvm_vcpu *vcpu)
 
 #ifdef CONFIG_X86_64
 err_pml5:
-	free_page((unsigned long)pml4_root);
+	kfree((void *)(unsigned long)pml4_root);
 err_pml4:
-	free_page((unsigned long)pae_root);
+	kfree((void *)(unsigned long)pae_root);
 	return -ENOMEM;
 #endif
 }
@@ -6622,9 +6622,9 @@ static void free_mmu_pages(struct kvm_mmu *mmu)
 {
 	if (!tdp_enabled && mmu->pae_root)
 		set_memory_encrypted((unsigned long)mmu->pae_root, 1);
-	free_page((unsigned long)mmu->pae_root);
-	free_page((unsigned long)mmu->pml4_root);
-	free_page((unsigned long)mmu->pml5_root);
+	kfree((void *)(unsigned long)mmu->pae_root);
+	kfree((void *)(unsigned long)mmu->pml4_root);
+	kfree((void *)(unsigned long)mmu->pml5_root);
 }
 
 static int __kvm_mmu_create(struct kvm_vcpu *vcpu, struct kvm_mmu *mmu)
