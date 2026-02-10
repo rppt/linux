@@ -34,7 +34,7 @@ static void __ref *vmem_alloc_pages(unsigned int order)
 	unsigned long size = PAGE_SIZE << order;
 
 	if (slab_is_available())
-		return (void *)__get_free_pages(GFP_KERNEL, order);
+		return kmalloc(PAGE_SIZE << (order), GFP_KERNEL);
 	return memblock_alloc(size, size);
 }
 
@@ -53,7 +53,7 @@ static void vmem_free_pages(unsigned long addr, int order, struct vmem_altmap *a
 		while (nr_pages--)
 			free_bootmem_page(page++);
 	} else {
-		free_pages(addr, order);
+		kfree((void *)addr);
 	}
 }
 
