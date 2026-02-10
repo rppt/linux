@@ -355,7 +355,7 @@ static int alloc_spa(struct pci_dev *dev, struct ocxl_link *link)
 
 	spa->spa_order = SPA_SPA_SIZE_LOG - PAGE_SHIFT;
 	spa->spa_mem = (struct ocxl_process_element *)
-		__get_free_pages(GFP_KERNEL | __GFP_ZERO, spa->spa_order);
+kzalloc(PAGE_SIZE << (spa->spa_order), GFP_KERNEL);
 	if (!spa->spa_mem) {
 		dev_err(&dev->dev, "Can't allocate Shared Process Area\n");
 		kfree(spa);
@@ -376,7 +376,7 @@ static void free_spa(struct ocxl_link *link)
 		link->dev);
 
 	if (spa && spa->spa_mem) {
-		free_pages((unsigned long) spa->spa_mem, spa->spa_order);
+		kfree((void *)(unsigned long) spa->spa_mem);
 		kfree(spa);
 		link->spa = NULL;
 	}
