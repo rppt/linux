@@ -726,7 +726,7 @@ EXPORT_SYMBOL_GPL(ccw_device_get_schid);
  * @resume_token:	resume token for multiblock response
  * @cnc:		Boolean change-notification control
  *
- * pnso_area must be allocated by the caller with get_zeroed_page(GFP_KERNEL)
+ * pnso_area must be allocated by the caller withkzalloc(PAGE_SIZE, GFP_KERNEL)
  *
  * Returns 0 on success.
  */
