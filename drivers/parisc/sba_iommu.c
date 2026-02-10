@@ -887,7 +887,7 @@ static void *sba_alloc(struct device *hwdev, size_t size, dma_addr_t *dma_handle
 		return NULL;
 	}
 
-        ret = (void *) __get_free_pages(gfp, get_order(size));
+        ret = kmalloc(PAGE_SIZE << (get_order(size), gfp));
 
 	if (ret) {
 		memset(ret, 0, size);
@@ -913,7 +913,7 @@ sba_free(struct device *hwdev, size_t size, void *vaddr,
 		    dma_addr_t dma_handle, unsigned long attrs)
 {
 	sba_unmap_phys(hwdev, dma_handle, size, 0, 0);
-	free_pages((unsigned long) vaddr, get_order(size));
+	kfree((void *)(unsigned long) vaddr));
 }
 
 
@@ -1135,7 +1135,7 @@ sba_alloc_pdir(unsigned int pdir_size)
         unsigned long pdir_base;
 	unsigned long pdir_order = get_order(pdir_size);
 
-	pdir_base = __get_free_pages(GFP_KERNEL, pdir_order);
+	pdir_base =kmalloc(PAGE_SIZE << (pdir_order), GFP_KERNEL);
 	if (NULL == (void *) pdir_base)	{
 		panic("%s() could not allocate I/O Page Table\n",
 			__func__);
@@ -1173,16 +1173,16 @@ sba_alloc_pdir(unsigned int pdir_size)
 	if (pdir_order <= (19-12)) {
 		if (((virt_to_phys(pdir_base)+pdir_size-1) & PIRANHA_ADDR_MASK) == PIRANHA_ADDR_VAL) {
 			/* allocate a new one on 512k alignment */
-			unsigned long new_pdir = __get_free_pages(GFP_KERNEL, (19-12));
+			unsigned long new_pdir =kmalloc(PAGE_SIZE << ((19-12), GFP_KERNEL));
 			/* release original */
-			free_pages(pdir_base, pdir_order);
+			kfree((void *)pdir_base);
 
 			pdir_base = new_pdir;
 
 			/* release excess */
 			while (pdir_order < (19-12)) {
 				new_pdir += pdir_size;
-				free_pages(new_pdir, pdir_order);
+				kfree((void *)new_pdir);
 				pdir_order +=1;
 				pdir_size <<=1;
 			}
@@ -1192,13 +1192,13 @@ sba_alloc_pdir(unsigned int pdir_size)
 		** 1MB or 2MB Pdir
 		** Needs to be aligned on an "odd" 1MB boundary.
 		*/
-		unsigned long new_pdir = __get_free_pages(GFP_KERNEL, pdir_order+1); /* 2 or 4MB */
+		unsigned long new_pdir =kmalloc(PAGE_SIZE << (pdir_order+1), GFP_KERNEL); /* 2 or 4MB */
 
 		/* release original */
-		free_pages( pdir_base, pdir_order);
+		kfree((void *) pdir_base);
 
 		/* release first 1MB */
-		free_pages(new_pdir, 20-12);
+		kfree((void *)new_pdir);
 
 		pdir_base = new_pdir + 1024*1024;
 
@@ -1213,10 +1213,10 @@ sba_alloc_pdir(unsigned int pdir_size)
 
 			new_pdir += 3*1024*1024;
 			/* release last 1MB */
-			free_pages(new_pdir, 20-12);
+			kfree((void *)new_pdir);
 
 			/* release unusable 128KB */
-			free_pages(new_pdir - 128*1024 , 17-12);
+			kfree((void *)new_pdir - 128*1024 );
 
 			pdir_size -= 128*1024;
 		}
@@ -1714,7 +1714,7 @@ sba_common_init(struct sba_device *sba_dev)
 			__func__, res_size);
 
 		sba_dev->ioc[i].res_size = res_size;
-		sba_dev->ioc[i].res_map = (char *) __get_free_pages(GFP_KERNEL, get_order(res_size));
+		sba_dev->ioc[i].res_map = kmalloc(PAGE_SIZE << (get_order(res_size), GFP_KERNEL));
 
 #ifdef DEBUG_DMB_TRAP
 		iterate_pages( sba_dev->ioc[i].res_map, res_size,
