@@ -896,8 +896,8 @@ void bch_journal_meta(struct cache_set *c, struct closure *cl)
 
 void bch_journal_free(struct cache_set *c)
 {
-	free_pages((unsigned long) c->journal.w[1].data, JSET_BITS);
-	free_pages((unsigned long) c->journal.w[0].data, JSET_BITS);
+	kfree((void *)(unsigned long) c->journal.w[1].data);
+	kfree((void *)(unsigned long) c->journal.w[0].data);
 	free_fifo(&c->journal.pin);
 }
 
@@ -915,8 +915,8 @@ int bch_journal_alloc(struct cache_set *c)
 	j->w[1].c = c;
 
 	if (!(init_fifo(&j->pin, JOURNAL_PIN, GFP_KERNEL)) ||
-	    !(j->w[0].data = (void *) __get_free_pages(GFP_KERNEL|__GFP_COMP, JSET_BITS)) ||
-	    !(j->w[1].data = (void *) __get_free_pages(GFP_KERNEL|__GFP_COMP, JSET_BITS)))
+	    !kmalloc(PAGE_SIZE << (JSET_BITS), GFP_KERNEL|__GFP_COMP)) ||
+	    !kmalloc(PAGE_SIZE << (JSET_BITS), GFP_KERNEL|__GFP_COMP)))
 		return -ENOMEM;
 
 	return 0;
