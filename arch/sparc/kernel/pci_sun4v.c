@@ -252,7 +252,7 @@ iommu_map_fail:
 	iommu_tbl_range_free(tbl, *dma_addrp, npages, IOMMU_ERROR_CODE);
 
 range_alloc_fail:
-	free_pages(first_page, order);
+	kfree((void *)first_page);
 	return NULL;
 }
 
@@ -349,7 +349,7 @@ static void dma_4v_free_coherent(struct device *dev, size_t size, void *cpu,
 	iommu_tbl_range_free(tbl, dvma, npages, IOMMU_ERROR_CODE);
 	order = get_order(size);
 	if (order < 10)
-		free_pages((unsigned long)cpu, order);
+		kfree((void *)(unsigned long)cpu);
 }
 
 static dma_addr_t dma_4v_map_phys(struct device *dev, phys_addr_t phys,
@@ -764,7 +764,7 @@ static int pci_sun4v_atu_alloc_iotsb(struct pci_pbm_info *pbm)
 	/* calculate size of IOTSB */
 	table_size = (atu->size / IO_PAGE_SIZE) * 8;
 	order = get_order(table_size);
-	table = (void *)__get_free_pages(GFP_KERNEL | __GFP_ZERO, order);
+	table = kzalloc(PAGE_SIZE << (order), GFP_KERNEL);
 	if (!table) {
 		err = -ENOMEM;
 		goto table_failed;
@@ -798,7 +798,7 @@ static int pci_sun4v_atu_alloc_iotsb(struct pci_pbm_info *pbm)
 	return 0;
 
 iotsb_conf_failed:
-	free_pages((unsigned long)table, order);
+	kfree((void *)(unsigned long)table);
 table_failed:
 	kfree(iotsb);
 out_err:
@@ -1067,7 +1067,7 @@ static int pci_sun4v_msiq_alloc(struct pci_pbm_info *pbm)
 	q_size = pbm->msiq_ent_count * sizeof(struct pci_sun4v_msiq_entry);
 	alloc_size = (pbm->msiq_num * q_size);
 	order = get_order(alloc_size);
-	pages = __get_free_pages(GFP_KERNEL | __GFP_COMP, order);
+	pages =kmalloc(PAGE_SIZE << (order), GFP_KERNEL | __GFP_COMP);
 	if (pages == 0UL) {
 		printk(KERN_ERR "MSI: Cannot allocate MSI queues (o=%lu).\n",
 		       order);
@@ -1109,7 +1109,7 @@ static int pci_sun4v_msiq_alloc(struct pci_pbm_info *pbm)
 	return 0;
 
 h_error:
-	free_pages(pages, order);
+	kfree((void *)pages);
 	return -EINVAL;
 }
 
@@ -1130,7 +1130,7 @@ static void pci_sun4v_msiq_free(struct pci_pbm_info *pbm)
 
 	pages = (unsigned long) pbm->msi_queues;
 
-	free_pages(pages, order);
+	kfree((void *)pages);
 
 	pbm->msi_queues = NULL;
 }
@@ -1282,7 +1282,7 @@ static int pci_sun4v_probe(struct platform_device *op)
 	err = -ENOMEM;
 	if (!iommu_batch_initialized) {
 		for_each_possible_cpu(i) {
-			unsigned long page = get_zeroed_page(GFP_KERNEL);
+			unsigned long page =kzalloc(PAGE_SIZE, GFP_KERNEL);
 
 			if (!page)
 				goto out_err;
