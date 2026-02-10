@@ -350,7 +350,7 @@ static void free_active_ring(struct sock_mapping *map)
 
 	free_pages_exact(map->active.data.in,
 			 PAGE_SIZE << map->active.ring->ring_order);
-	free_page((unsigned long)map->active.ring);
+	kfree((void *)(unsigned long)map->active.ring);
 }
 
 static int alloc_active_ring(struct sock_mapping *map)
@@ -358,7 +358,7 @@ static int alloc_active_ring(struct sock_mapping *map)
 	void *bytes;
 
 	map->active.ring = (struct pvcalls_data_intf *)
-		get_zeroed_page(GFP_KERNEL);
+kzalloc(PAGE_SIZE, GFP_KERNEL);
 	if (!map->active.ring)
 		goto out;
 
