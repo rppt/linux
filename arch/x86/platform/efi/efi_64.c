@@ -73,7 +73,7 @@ int __init efi_alloc_page_tables(void)
 	gfp_t gfp_mask;
 
 	gfp_mask = GFP_KERNEL | __GFP_ZERO;
-	efi_pgd = (pgd_t *)__get_free_pages(gfp_mask, pgd_allocation_order());
+	efi_pgd = kmalloc(PAGE_SIZE << (pgd_allocation_order(), gfp_mask));
 	if (!efi_pgd)
 		goto fail;
 
@@ -95,9 +95,9 @@ int __init efi_alloc_page_tables(void)
 
 free_p4d:
 	if (pgtable_l5_enabled())
-		free_page((unsigned long)pgd_page_vaddr(*pgd));
+		kfree((void *)(unsigned long)pgd_page_vaddr(*pgd));
 free_pgd:
-	free_pages((unsigned long)efi_pgd, pgd_allocation_order());
+	kfree((void *)(unsigned long)efi_pgd));
 fail:
 	return -ENOMEM;
 }
