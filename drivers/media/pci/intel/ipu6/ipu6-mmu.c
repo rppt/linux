@@ -138,7 +138,7 @@ static dma_addr_t map_single(struct ipu6_mmu_info *mmu_info, void *ptr)
 
 static int get_dummy_page(struct ipu6_mmu_info *mmu_info)
 {
-	void *pt = (void *)get_zeroed_page(GFP_ATOMIC | GFP_DMA32);
+	void *pt = kzalloc(PAGE_SIZE, GFP_ATOMIC | GFP_DMA32);
 	dma_addr_t dma;
 
 	if (!pt)
@@ -158,7 +158,7 @@ static int get_dummy_page(struct ipu6_mmu_info *mmu_info)
 	return 0;
 
 err_free_page:
-	free_page((unsigned long)pt);
+	kfree((void *)(unsigned long)pt);
 	return -ENOMEM;
 }
 
@@ -167,12 +167,12 @@ static void free_dummy_page(struct ipu6_mmu_info *mmu_info)
 	dma_unmap_single(mmu_info->dev,
 			 TBL_PHYS_ADDR(mmu_info->dummy_page_pteval),
 			 PAGE_SIZE, DMA_BIDIRECTIONAL);
-	free_page((unsigned long)mmu_info->dummy_page);
+	kfree((void *)(unsigned long)mmu_info->dummy_page);
 }
 
 static int alloc_dummy_l2_pt(struct ipu6_mmu_info *mmu_info)
 {
-	u32 *pt = (u32 *)get_zeroed_page(GFP_ATOMIC | GFP_DMA32);
+	u32 *pt = kzalloc(PAGE_SIZE, GFP_ATOMIC | GFP_DMA32);
 	dma_addr_t dma;
 	unsigned int i;
 
@@ -196,7 +196,7 @@ static int alloc_dummy_l2_pt(struct ipu6_mmu_info *mmu_info)
 	return 0;
 
 err_free_page:
-	free_page((unsigned long)pt);
+	kfree((void *)(unsigned long)pt);
 	return -ENOMEM;
 }
 
@@ -205,12 +205,12 @@ static void free_dummy_l2_pt(struct ipu6_mmu_info *mmu_info)
 	dma_unmap_single(mmu_info->dev,
 			 TBL_PHYS_ADDR(mmu_info->dummy_l2_pteval),
 			 PAGE_SIZE, DMA_BIDIRECTIONAL);
-	free_page((unsigned long)mmu_info->dummy_l2_pt);
+	kfree((void *)(unsigned long)mmu_info->dummy_l2_pt);
 }
 
 static u32 *alloc_l1_pt(struct ipu6_mmu_info *mmu_info)
 {
-	u32 *pt = (u32 *)get_zeroed_page(GFP_ATOMIC | GFP_DMA32);
+	u32 *pt = kzalloc(PAGE_SIZE, GFP_ATOMIC | GFP_DMA32);
 	dma_addr_t dma;
 	unsigned int i;
 
@@ -234,13 +234,13 @@ static u32 *alloc_l1_pt(struct ipu6_mmu_info *mmu_info)
 	return pt;
 
 err_free_page:
-	free_page((unsigned long)pt);
+	kfree((void *)(unsigned long)pt);
 	return NULL;
 }
 
 static u32 *alloc_l2_pt(struct ipu6_mmu_info *mmu_info)
 {
-	u32 *pt = (u32 *)get_zeroed_page(GFP_ATOMIC | GFP_DMA32);
+	u32 *pt = kzalloc(PAGE_SIZE, GFP_ATOMIC | GFP_DMA32);
 	unsigned int i;
 
 	if (!pt)
@@ -340,7 +340,7 @@ static int l2_map(struct ipu6_mmu_info *mmu_info, unsigned long iova,
 			dma = map_single(mmu_info, l2_virt);
 			if (!dma) {
 				dev_err(dev, "Failed to map l2pt page\n");
-				free_page((unsigned long)l2_virt);
+				kfree((void *)(unsigned long)l2_virt);
 				err = -EINVAL;
 				goto error;
 			}
@@ -732,7 +732,7 @@ static void ipu6_mmu_destroy(struct ipu6_mmu *mmu)
 			dma_unmap_single(mmu_info->dev,
 					 TBL_PHYS_ADDR(mmu_info->l1_pt[l1_idx]),
 					 PAGE_SIZE, DMA_BIDIRECTIONAL);
-			free_page((unsigned long)mmu_info->l2_pts[l1_idx]);
+			kfree((void *)(unsigned long)mmu_info->l2_pts[l1_idx]);
 		}
 	}
 
@@ -740,8 +740,8 @@ static void ipu6_mmu_destroy(struct ipu6_mmu *mmu)
 	free_dummy_page(mmu_info);
 	dma_unmap_single(mmu_info->dev, TBL_PHYS_ADDR(mmu_info->l1_pt_dma),
 			 PAGE_SIZE, DMA_BIDIRECTIONAL);
-	free_page((unsigned long)mmu_info->dummy_l2_pt);
-	free_page((unsigned long)mmu_info->l1_pt);
+	kfree((void *)(unsigned long)mmu_info->dummy_l2_pt);
+	kfree((void *)(unsigned long)mmu_info->l1_pt);
 	kfree(mmu_info);
 }
 
