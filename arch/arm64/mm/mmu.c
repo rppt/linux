@@ -1255,7 +1255,7 @@ static int __init __kpti_install_ng_mappings(void *__unused)
 	if (!cpu) {
 		int ret;
 
-		alloc = __get_free_pages(GFP_ATOMIC | __GFP_ZERO, order);
+		alloc =kzalloc(PAGE_SIZE << (order), GFP_ATOMIC);
 		kpti_ng_temp_pgd = (pgd_t *)(alloc + (levels - 1) * PAGE_SIZE);
 		kpti_ng_temp_alloc = kpti_ng_temp_pgd_pa = __pa(kpti_ng_temp_pgd);
 
@@ -1287,7 +1287,7 @@ static int __init __kpti_install_ng_mappings(void *__unused)
 	cpu_uninstall_idmap();
 
 	if (!cpu) {
-		free_pages(alloc, order);
+		kfree((void *)alloc);
 		arm64_use_ng_mappings = true;
 	}
 
