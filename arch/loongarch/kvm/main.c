@@ -366,7 +366,7 @@ static int kvm_loongarch_env_init(void)
 	 * need to copy world switch code to DMW area.
 	 */
 	order = get_order(kvm_exception_size + kvm_enter_guest_size);
-	addr = (void *)__get_free_pages(GFP_KERNEL, order);
+	addr = kmalloc(PAGE_SIZE << (order), GFP_KERNEL);
 	if (!addr) {
 		free_percpu(vmcs);
 		vmcs = NULL;
@@ -422,7 +422,7 @@ static void kvm_loongarch_env_exit(void)
 	if (kvm_loongarch_ops) {
 		if (kvm_loongarch_ops->exc_entry) {
 			addr = (unsigned long)kvm_loongarch_ops->exc_entry;
-			free_pages(addr, kvm_loongarch_ops->page_order);
+			kfree((void *)addr);
 		}
 		kfree(kvm_loongarch_ops);
 	}
