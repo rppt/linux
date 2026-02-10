@@ -903,7 +903,7 @@ void __init cheetah_ecache_flush_init(void)
 			break;
 	}
 	cheetah_error_log = (struct cheetah_err_info *)
-		__get_free_pages(GFP_KERNEL, order);
+kmalloc(PAGE_SIZE << (order), GFP_KERNEL);
 	if (!cheetah_error_log) {
 		prom_printf("cheetah_ecache_flush_init: Failed to allocate "
 			    "error logging scoreboard (%d bytes).\n", sz);
