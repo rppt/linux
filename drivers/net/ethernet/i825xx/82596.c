@@ -1168,7 +1168,7 @@ static struct net_device * __init i82596_probe(void)
 	goto out;
 
 found:
-	dev->mem_start = (int)__get_free_pages(GFP_ATOMIC, 0);
+	dev->mem_start = (int)kmalloc(PAGE_SIZE, GFP_ATOMIC);
 	if (!dev->mem_start) {
 		err = -ENOMEM;
 		goto out1;
