@@ -1125,7 +1125,7 @@ static void hyp_mc_free_fn(void *addr, void *mc)
 	if (memcache->flags & HYP_MEMCACHE_ACCOUNT_STAGE2)
 		kvm_account_pgtable_pages(addr, -1);
 
-	free_page((unsigned long)addr);
+	kfree((void *)(unsigned long)addr);
 }
 
 static void *hyp_mc_alloc_fn(void *mc)
@@ -2271,7 +2271,7 @@ static int kvm_map_idmap_text(void)
 
 static void *kvm_hyp_zalloc_page(void *arg)
 {
-	return (void *)get_zeroed_page(GFP_KERNEL);
+	return kzalloc(PAGE_SIZE, GFP_KERNEL);
 }
 
 static struct kvm_pgtable_mm_ops kvm_hyp_mm_ops = {
