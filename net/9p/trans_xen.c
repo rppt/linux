@@ -304,7 +304,7 @@ static void xen_9pfs_front_free(struct xen_9pfs_front_priv *priv)
 					   XEN_PAGE_SHIFT));
 		}
 		gnttab_end_foreign_access(priv->rings[i].ref, NULL);
-		free_page((unsigned long)priv->rings[i].intf);
+		kfree((void *)(unsigned long)priv->rings[i].intf);
 	}
 	kfree(priv->rings);
 	kfree(priv->tag);
@@ -331,7 +331,7 @@ static int xen_9pfs_front_alloc_dataring(struct xenbus_device *dev,
 	spin_lock_init(&ring->lock);
 	INIT_WORK(&ring->work, p9_xen_response);
 
-	ring->intf = (struct xen_9pfs_data_intf *)get_zeroed_page(GFP_KERNEL);
+	ring->intf = kzalloc(PAGE_SIZE, GFP_KERNEL);
 	if (!ring->intf)
 		return ret;
 	ret = gnttab_grant_foreign_access(dev->otherend_id,
@@ -374,7 +374,7 @@ out:
 		free_pages_exact(bytes, 1UL << (order + XEN_PAGE_SHIFT));
 	}
 	gnttab_end_foreign_access(ring->ref, NULL);
-	free_page((unsigned long)ring->intf);
+	kfree((void *)(unsigned long)ring->intf);
 	return ret;
 }
 
