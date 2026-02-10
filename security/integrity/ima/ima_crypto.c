@@ -246,7 +246,7 @@ static void *ima_alloc_pages(loff_t max_size, size_t *allocated_size,
 		order = min(get_order(max_size), order);
 
 	for (; order; order--) {
-		ptr = (void *)__get_free_pages(gfp_mask, order);
+		ptr = kmalloc(PAGE_SIZE << (order), gfp_mask);
 		if (ptr) {
 			*allocated_size = PAGE_SIZE << order;
 			return ptr;
@@ -260,7 +260,7 @@ static void *ima_alloc_pages(loff_t max_size, size_t *allocated_size,
 	if (!last_warn)
 		gfp_mask |= __GFP_NOWARN;
 
-	ptr = (void *)__get_free_pages(gfp_mask, 0);
+	ptr = kmalloc(PAGE_SIZE, gfp_mask);
 	if (ptr) {
 		*allocated_size = PAGE_SIZE;
 		return ptr;
@@ -279,7 +279,7 @@ static void ima_free_pages(void *ptr, size_t size)
 {
 	if (!ptr)
 		return;
-	free_pages((unsigned long)ptr, get_order(size));
+	kfree((void *)(unsigned long)ptr));
 }
 
 static struct crypto_ahash *ima_alloc_atfm(enum hash_algo algo)
