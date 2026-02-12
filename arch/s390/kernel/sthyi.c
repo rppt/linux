@@ -218,14 +218,14 @@ static void fill_stsi(struct sthyi_sctns *sctns)
 	void *sysinfo;
 
 	/* Errors are handled through the validity bits in the response. */
-	sysinfo = (void *)__get_free_page(GFP_KERNEL);
+	sysinfo = kmalloc(PAGE_SIZE, GFP_KERNEL);
 	if (!sysinfo)
 		return;
 
 	fill_stsi_mac(sctns, sysinfo);
 	fill_stsi_par(sctns, sysinfo);
 
-	kfree((void *)(unsigned long)sysinfo);
+	kfree(sysinfo);
 }
 
 static void fill_diag_mac(struct sthyi_sctns *sctns,
@@ -354,7 +354,7 @@ static void fill_diag(struct sthyi_sctns *sctns, void *diag204_buf)
 	struct diag204_x_phys_block *phys_block;
 	struct lpar_cpu_inf lpar_inf = {};
 
-	diag224_buf = (void *)__get_free_page(GFP_KERNEL | GFP_DMA);
+	diag224_buf = kmalloc(PAGE_SIZE, GFP_KERNEL | GFP_DMA);
 	if (!diag224_buf || diag224(diag224_buf))
 		goto out;
 
@@ -417,7 +417,7 @@ static void fill_diag(struct sthyi_sctns *sctns, void *diag204_buf)
 	sctns->par.infpval1 |= PAR_WGHT_VLD;
 
 out:
-	kfree((void *)(unsigned long)diag224_buf);
+	kfree(diag224_buf);
 }
 
 static int sthyi(u64 vaddr, u64 *rc)
