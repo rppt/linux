@@ -798,7 +798,7 @@ static int sbefifo_user_open(struct inode *inode, struct file *file)
 
 	file->private_data = user;
 	user->sbefifo = sbefifo;
-	user->cmd_page = (void *)__get_free_page(GFP_KERNEL);
+	user->cmd_page = kmalloc(PAGE_SIZE, GFP_KERNEL);
 	if (!user->cmd_page) {
 		kfree(user);
 		return -ENOMEM;
@@ -936,7 +936,7 @@ static int sbefifo_user_release(struct inode *inode, struct file *file)
 		return -EINVAL;
 
 	sbefifo_release_command(user);
-	free_page((unsigned long)user->cmd_page);
+	kfree(user->cmd_page);
 	kfree(user);
 
 	return 0;
