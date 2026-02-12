@@ -499,7 +499,7 @@ static void __vfio_batch_init(struct vfio_batch *batch, bool single)
 	if (single || unlikely(disable_hugepages))
 		goto fallback;
 
-	batch->pages = (struct page **) __get_free_page(GFP_KERNEL);
+	batch->pages = kmalloc(PAGE_SIZE, GFP_KERNEL);
 	if (!batch->pages)
 		goto fallback;
 
@@ -535,7 +535,7 @@ static void vfio_batch_unpin(struct vfio_batch *batch, struct vfio_dma *dma)
 static void vfio_batch_fini(struct vfio_batch *batch)
 {
 	if (batch->capacity == VFIO_BATCH_MAX_CAPACITY)
-		free_page((unsigned long)batch->pages);
+		kfree(batch->pages);
 }
 
 static int follow_fault_pfn(struct vm_area_struct *vma, struct mm_struct *mm,
