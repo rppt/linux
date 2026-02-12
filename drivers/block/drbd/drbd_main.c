@@ -2418,10 +2418,10 @@ found:
 
 static int drbd_alloc_socket(struct drbd_socket *socket)
 {
-	socket->rbuf = (void *) __get_free_page(GFP_KERNEL);
+	socket->rbuf = kmalloc(PAGE_SIZE, GFP_KERNEL);
 	if (!socket->rbuf)
 		return -ENOMEM;
-	socket->sbuf = (void *) __get_free_page(GFP_KERNEL);
+	socket->sbuf = kmalloc(PAGE_SIZE, GFP_KERNEL);
 	if (!socket->sbuf)
 		return -ENOMEM;
 	return 0;
@@ -2429,8 +2429,8 @@ static int drbd_alloc_socket(struct drbd_socket *socket)
 
 static void drbd_free_socket(struct drbd_socket *socket)
 {
-	free_page((unsigned long) socket->sbuf);
-	free_page((unsigned long) socket->rbuf);
+	kfree(socket->sbuf);
+	kfree(socket->rbuf);
 }
 
 void conn_free_crypto(struct drbd_connection *connection)
