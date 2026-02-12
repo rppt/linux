@@ -215,13 +215,13 @@ static ssize_t proc_mpc_write(struct file *file, const char __user *buff,
 	if (nbytes >= PAGE_SIZE)
 		nbytes = PAGE_SIZE-1;
 
-	page = (char *)__get_free_page(GFP_KERNEL);
+	page = kmalloc(PAGE_SIZE, GFP_KERNEL);
 	if (!page)
 		return -ENOMEM;
 
 	for (p = page, len = 0; len < nbytes; p++) {
 		if (get_user(*p, buff++)) {
-			free_page((unsigned long)page);
+			kfree(page);
 			return -EFAULT;
 		}
 		len += 1;
