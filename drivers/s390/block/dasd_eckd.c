@@ -6929,7 +6929,7 @@ dasd_eckd_init(void)
 		kfree(dasd_vol_info_req);
 		return -ENOMEM;
 	}
-	rawpadpage = (void *)__get_free_page(GFP_KERNEL);
+	rawpadpage = kmalloc(PAGE_SIZE, GFP_KERNEL);
 	if (!rawpadpage) {
 		kfree(pe_handler_worker);
 		kfree(dasd_reserve_req);
@@ -6943,7 +6943,7 @@ dasd_eckd_init(void)
 		kfree(pe_handler_worker);
 		kfree(dasd_reserve_req);
 		kfree(dasd_vol_info_req);
-		kfree((void *)(unsigned long)rawpadpage);
+		kfree(rawpadpage);
 	}
 	return ret;
 }
@@ -6954,7 +6954,7 @@ dasd_eckd_cleanup(void)
 	ccw_driver_unregister(&dasd_eckd_driver);
 	kfree(pe_handler_worker);
 	kfree(dasd_reserve_req);
-	kfree((void *)(unsigned long)rawpadpage);
+	kfree(rawpadpage);
 }
 
 module_init(dasd_eckd_init);
