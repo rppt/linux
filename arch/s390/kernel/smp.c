@@ -186,7 +186,7 @@ static int pcpu_alloc_lowcore(struct pcpu *pcpu, int cpu)
 	struct lowcore *lc;
 
 	lc = kmalloc(PAGE_SIZE << (LC_ORDER), GFP_KERNEL | GFP_DMA);
-	nodat_stack =kmalloc(PAGE_SIZE << (THREAD_SIZE_ORDER), GFP_KERNEL);
+	nodat_stack = (unsigned long)kmalloc(PAGE_SIZE << THREAD_SIZE_ORDER, GFP_KERNEL);
 	async_stack = stack_alloc();
 	mcck_stack = stack_alloc();
 	if (!lc || !nodat_stack || !async_stack || !mcck_stack)

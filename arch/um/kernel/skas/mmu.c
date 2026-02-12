@@ -46,7 +46,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mutex_init(&mm->context.turnstile);
 	spin_lock_init(&mm->context.sync_tlb_lock);
 
-	stack =kzalloc(PAGE_SIZE << (ilog2(STUB_DATA_PAGES), GFP_KERNEL));
+	stack = kzalloc(PAGE_SIZE << ilog2(STUB_DATA_PAGES), GFP_KERNEL);
 	if (stack == 0)
 		goto out;
 

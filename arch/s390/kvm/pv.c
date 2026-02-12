@@ -226,7 +226,7 @@ static int kvm_s390_pv_alloc_vm(struct kvm *kvm)
 	unsigned long npages = 0, vlen = 0;
 
 	kvm->arch.pv.stor_var = NULL;
-	kvm->arch.pv.stor_base =kmalloc(PAGE_SIZE << (get_order(base), GFP_KERNEL_ACCOUNT));
+	kvm->arch.pv.stor_base = kmalloc(PAGE_SIZE << get_order(base), GFP_KERNEL_ACCOUNT);
 	if (!kvm->arch.pv.stor_base)
 		return -ENOMEM;
 

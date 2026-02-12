@@ -504,7 +504,7 @@ static int s5p_make_sg_cpy(struct s5p_aes_dev *dev, struct scatterlist *src,
 		return -ENOMEM;
 
 	len = ALIGN(dev->req->cryptlen, AES_BLOCK_SIZE);
-	pages = kmalloc(PAGE_SIZE << (get_order(len), GFP_ATOMIC));
+	pages = kmalloc(PAGE_SIZE << get_order(len), GFP_ATOMIC);
 	if (!pages) {
 		kfree(*dst);
 		*dst = NULL;

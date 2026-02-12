@@ -66,7 +66,7 @@ static void pm_enter(void)
 
 	/* set interrupt handler */
 	asm volatile("stc vbr, %0" : "=r" (vbr_old));
-	vbr_new =kzalloc(PAGE_SIZE, GFP_ATOMIC);
+	vbr_new = (u32)kzalloc(PAGE_SIZE, GFP_ATOMIC);
 	udelay(50);
 	memcpy((void*)(vbr_new + INTR_OFFSET),
 	       &wakeup_start, &wakeup_end - &wakeup_start);

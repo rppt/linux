@@ -93,7 +93,7 @@ static void __init sbus_iommu_init(struct platform_device *op)
 	   We need 256K or 512K or 1M or 2M area aligned to
            its size and current gfp will fortunately give
            it to us. */
-        tmp =kmalloc(PAGE_SIZE << (IOMMU_ORDER), GFP_KERNEL);
+        tmp = (unsigned long)kmalloc(PAGE_SIZE << IOMMU_ORDER, GFP_KERNEL);
 	if (!tmp) {
 		prom_printf("Unable to allocate iommu table [0x%lx]\n",
 			    IOMMU_NPTES * sizeof(iopte_t));

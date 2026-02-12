@@ -16,7 +16,7 @@ static void test_free_pages(gfp_t gfp)
 	unsigned int i;
 
 	for (i = 0; i < 1000 * 1000; i++) {
-		unsigned long addr =kmalloc(PAGE_SIZE << (3));
+		unsigned long addr = (unsigned long)kmalloc(PAGE_SIZE << 3, gfp);
 		struct page *page = virt_to_page((void *)addr);
 
 		/* Simulate page cache getting a speculative reference */

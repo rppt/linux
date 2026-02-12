@@ -254,7 +254,7 @@ static void *__arm_v7s_alloc_table(int lvl, gfp_t gfp,
 		 GFP_KERNEL : ARM_V7S_TABLE_GFP_DMA;
 
 	if (lvl == 1)
-		table = kzalloc(PAGE_SIZE << (get_order(size), gfp_l1));
+		table = kzalloc(PAGE_SIZE << get_order(size), gfp_l1);
 	else if (lvl == 2)
 		table = kmem_cache_zalloc(data->l2_tables, gfp);
 

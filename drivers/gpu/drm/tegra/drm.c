@@ -1032,7 +1032,7 @@ void *tegra_drm_alloc(struct tegra_drm *tegra, size_t size, dma_addr_t *dma)
 		gfp |= GFP_DMA;
 	}
 
-	virt = kmalloc(PAGE_SIZE << (get_order(size), gfp));
+	virt = kmalloc(PAGE_SIZE << get_order(size), gfp);
 	if (!virt)
 		return ERR_PTR(-ENOMEM);
 

@@ -709,7 +709,7 @@ static int rzg3s_pcie_msi_setup(struct rzg3s_pcie_host *host)
 	struct device *dev = host->dev;
 	int id, ret;
 
-	msi->pages =kmalloc(PAGE_SIZE, GFP_KERNEL | GFP_DMA);
+	msi->pages = (unsigned long)kmalloc(PAGE_SIZE, GFP_KERNEL | GFP_DMA);
 	if (!msi->pages)
 		return -ENOMEM;
 

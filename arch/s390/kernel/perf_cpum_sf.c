@@ -208,7 +208,7 @@ static int alloc_sample_data_block(unsigned long *sdbt, gfp_t gfp_flags)
 	unsigned long sdb;
 
 	/* Allocate and initialize sample-data-block */
-	sdb =kzalloc(PAGE_SIZE, gfp_flags);
+	sdb = (unsigned long)kzalloc(PAGE_SIZE, gfp_flags);
 	if (!sdb)
 		return -ENOMEM;
 	te = trailer_entry_ptr(sdb);

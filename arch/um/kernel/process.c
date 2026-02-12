@@ -60,7 +60,7 @@ unsigned long alloc_stack(int order, int atomic)
 
 	if (atomic)
 		flags = GFP_ATOMIC;
-	page =kmalloc(PAGE_SIZE << (order), flags);
+	page = (unsigned long)kmalloc(PAGE_SIZE << order, flags);
 
 	return page;
 }

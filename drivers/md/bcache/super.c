@@ -1858,7 +1858,7 @@ void bch_cache_set_unregister(struct cache_set *c)
 }
 
 #define alloc_meta_bucket_pages(gfp, sb)		\
-	kzalloc(PAGE_SIZE << (ilog2(meta_bucket_pages(sb), __GFP_COMP|gfp))))
+	kzalloc(PAGE_SIZE << ilog2(meta_bucket_pages(sb)), __GFP_COMP|gfp)
 
 struct cache_set *bch_cache_set_alloc(struct cache_sb *sb)
 {

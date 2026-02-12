@@ -529,7 +529,7 @@ static struct xillyusb_endpoint
 			return NULL;
 		}
 
-		addr =kmalloc(PAGE_SIZE << (order), GFP_KERNEL);
+		addr = (unsigned long)kmalloc(PAGE_SIZE << order, GFP_KERNEL);
 
 		if (!addr) {
 			kfree(xb);

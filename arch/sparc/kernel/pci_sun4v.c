@@ -1067,7 +1067,7 @@ static int pci_sun4v_msiq_alloc(struct pci_pbm_info *pbm)
 	q_size = pbm->msiq_ent_count * sizeof(struct pci_sun4v_msiq_entry);
 	alloc_size = (pbm->msiq_num * q_size);
 	order = get_order(alloc_size);
-	pages =kmalloc(PAGE_SIZE << (order), GFP_KERNEL | __GFP_COMP);
+	pages = (unsigned long)kmalloc(PAGE_SIZE << order, GFP_KERNEL | __GFP_COMP);
 	if (pages == 0UL) {
 		printk(KERN_ERR "MSI: Cannot allocate MSI queues (o=%lu).\n",
 		       order);
@@ -1282,7 +1282,7 @@ static int pci_sun4v_probe(struct platform_device *op)
 	err = -ENOMEM;
 	if (!iommu_batch_initialized) {
 		for_each_possible_cpu(i) {
-			unsigned long page =kzalloc(PAGE_SIZE, GFP_KERNEL);
+			unsigned long page = (unsigned long)kzalloc(PAGE_SIZE, GFP_KERNEL);
 
 			if (!page)
 				goto out_err;

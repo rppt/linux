@@ -250,7 +250,7 @@ int sclp_ftp_startup(void)
 		return rc;
 
 #ifdef DEBUG
-	info =kzalloc(PAGE_SIZE, GFP_KERNEL);
+	info = (unsigned long)kzalloc(PAGE_SIZE, GFP_KERNEL);
 
 	if (info != 0) {
 		struct sysinfo_2_2_2 *info222 = (struct sysinfo_2_2_2 *)info;

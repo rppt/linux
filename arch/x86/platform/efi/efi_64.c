@@ -73,7 +73,7 @@ int __init efi_alloc_page_tables(void)
 	gfp_t gfp_mask;
 
 	gfp_mask = GFP_KERNEL | __GFP_ZERO;
-	efi_pgd = kmalloc(PAGE_SIZE << (pgd_allocation_order(), gfp_mask));
+	efi_pgd = kmalloc(PAGE_SIZE << pgd_allocation_order(), gfp_mask);
 	if (!efi_pgd)
 		goto fail;
 

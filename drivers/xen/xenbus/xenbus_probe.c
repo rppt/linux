@@ -887,7 +887,7 @@ static int __init xenstored_local_init(void)
 	struct evtchn_alloc_unbound alloc_unbound;
 
 	/* Allocate Xenstore page */
-	page =kzalloc(PAGE_SIZE, GFP_KERNEL);
+	page = (unsigned long)kzalloc(PAGE_SIZE, GFP_KERNEL);
 	if (!page)
 		goto out_err;
 

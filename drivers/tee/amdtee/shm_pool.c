@@ -19,7 +19,7 @@ static int pool_op_alloc(struct tee_shm_pool *pool, struct tee_shm *shm,
 	 * Ignore alignment since this is already going to be page aligned
 	 * and there's no need for any larger alignment.
 	 */
-	va =kzalloc(PAGE_SIZE << (order), GFP_KERNEL);
+	va = (unsigned long)kzalloc(PAGE_SIZE << order, GFP_KERNEL);
 	if (!va)
 		return -ENOMEM;
 
@@ -42,7 +42,7 @@ static void pool_op_free(struct tee_shm_pool *pool, struct tee_shm *shm)
 {
 	/* Unmap the shared memory from TEE */
 	amdtee_unmap_shmem(shm);
-	kfree((void *)(unsigned long)shm->kaddr));
+	kfree(shm->kaddr);
 	shm->kaddr = NULL;
 }
 

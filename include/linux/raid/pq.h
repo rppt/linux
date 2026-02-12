@@ -176,11 +176,11 @@ void raid6_dual_recov(int disks, size_t bytes, int faila, int failb,
 # define pr_err(format, ...) fprintf(stderr, format, ## __VA_ARGS__)
 # define pr_info(format, ...) fprintf(stdout, format, ## __VA_ARGS__)
 # define GFP_KERNEL	0
-# definekmalloc(PAGE_SIZE << (y), x)	((unsigned long)mmap(NULL, PAGE_SIZE << (y), \
+# define kmalloc(x, y)	((void *)mmap(NULL, (x), \
 						     PROT_READ|PROT_WRITE,   \
 						     MAP_PRIVATE|MAP_ANONYMOUS,\
 						     0, 0))
-# define kfree((void *)x)	munmap((void *)(x), PAGE_SIZE << (y))
+# define kfree(x)	free(x)
 
 static inline void cpu_relax(void)
 {

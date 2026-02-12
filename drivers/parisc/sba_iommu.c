@@ -887,7 +887,7 @@ static void *sba_alloc(struct device *hwdev, size_t size, dma_addr_t *dma_handle
 		return NULL;
 	}
 
-        ret = kmalloc(PAGE_SIZE << (get_order(size), gfp));
+        ret = kmalloc(PAGE_SIZE << get_order(size), gfp);
 
 	if (ret) {
 		memset(ret, 0, size);
@@ -1135,7 +1135,7 @@ sba_alloc_pdir(unsigned int pdir_size)
         unsigned long pdir_base;
 	unsigned long pdir_order = get_order(pdir_size);
 
-	pdir_base =kmalloc(PAGE_SIZE << (pdir_order), GFP_KERNEL);
+	pdir_base = (unsigned long)kmalloc(PAGE_SIZE << pdir_order, GFP_KERNEL);
 	if (NULL == (void *) pdir_base)	{
 		panic("%s() could not allocate I/O Page Table\n",
 			__func__);
@@ -1173,7 +1173,7 @@ sba_alloc_pdir(unsigned int pdir_size)
 	if (pdir_order <= (19-12)) {
 		if (((virt_to_phys(pdir_base)+pdir_size-1) & PIRANHA_ADDR_MASK) == PIRANHA_ADDR_VAL) {
 			/* allocate a new one on 512k alignment */
-			unsigned long new_pdir =kmalloc(PAGE_SIZE << ((19-12), GFP_KERNEL));
+			unsigned long new_pdir = (unsigned long)kmalloc(PAGE_SIZE << (19-12), GFP_KERNEL);
 			/* release original */
 			kfree((void *)pdir_base);
 
@@ -1192,7 +1192,7 @@ sba_alloc_pdir(unsigned int pdir_size)
 		** 1MB or 2MB Pdir
 		** Needs to be aligned on an "odd" 1MB boundary.
 		*/
-		unsigned long new_pdir =kmalloc(PAGE_SIZE << (pdir_order+1), GFP_KERNEL); /* 2 or 4MB */
+		unsigned long new_pdir = (unsigned long)kmalloc(PAGE_SIZE << (pdir_order+1), GFP_KERNEL); /* 2 or 4MB */
 
 		/* release original */
 		kfree((void *) pdir_base);
@@ -1714,7 +1714,7 @@ sba_common_init(struct sba_device *sba_dev)
 			__func__, res_size);
 
 		sba_dev->ioc[i].res_size = res_size;
-		sba_dev->ioc[i].res_map = kmalloc(PAGE_SIZE << (get_order(res_size), GFP_KERNEL));
+		sba_dev->ioc[i].res_map = kmalloc(PAGE_SIZE << get_order(res_size), GFP_KERNEL);
 
 #ifdef DEBUG_DMB_TRAP
 		iterate_pages( sba_dev->ioc[i].res_map, res_size,

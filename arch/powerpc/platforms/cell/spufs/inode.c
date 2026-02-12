@@ -652,7 +652,7 @@ spufs_init_isolated_loader(void)
 		return;
 
 	/* the loader must be align on a 16 byte boundary */
-	isolated_loader = kmalloc(PAGE_SIZE << (get_order(size), GFP_KERNEL));
+	isolated_loader = kmalloc(PAGE_SIZE << get_order(size), GFP_KERNEL);
 	if (!isolated_loader)
 		return;
 

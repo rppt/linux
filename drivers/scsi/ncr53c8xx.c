@@ -351,7 +351,7 @@ static void __m_free(m_pool_s *mp, void *ptr, int size, char *name)
 
 static m_addr_t ___mp0_getp(m_pool_s *mp)
 {
-	m_addr_t m =kmalloc(PAGE_SIZE << (MEMO_PAGE_ORDER), MEMO_GFP_FLAGS);
+	m_addr_t m = (m_addr_t)kmalloc(PAGE_SIZE << MEMO_PAGE_ORDER, MEMO_GFP_FLAGS);
 	if (m)
 		++mp->nump;
 	return m;

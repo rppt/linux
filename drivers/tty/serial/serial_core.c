@@ -252,7 +252,7 @@ static int uart_alloc_xmit_buf(struct tty_port *port)
 	 * Initialise and allocate the transmit and temporary
 	 * buffer.
 	 */
-	page =kzalloc(PAGE_SIZE, GFP_KERNEL);
+	page = (unsigned long)kzalloc(PAGE_SIZE, GFP_KERNEL);
 	if (!page)
 		return -ENOMEM;
 

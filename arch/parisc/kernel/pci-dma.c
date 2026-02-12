@@ -411,7 +411,7 @@ void *arch_dma_alloc(struct device *dev, size_t size,
 	order = get_order(size);
 	size = 1 << (order + PAGE_SHIFT);
 	vaddr = pcxl_alloc_range(size);
-	paddr =kzalloc(PAGE_SIZE << (order), gfp);
+	paddr = (unsigned long)kzalloc(PAGE_SIZE << order, gfp);
 	flush_kernel_dcache_range(paddr, size);
 	paddr = __pa(paddr);
 	map_uncached_pages(vaddr, size, paddr);

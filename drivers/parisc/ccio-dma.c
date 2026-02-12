@@ -850,7 +850,7 @@ ccio_alloc(struct device *dev, size_t size, dma_addr_t *dma_handle, gfp_t flag,
 		return 0;
 	}
 #endif
-	ret = kmalloc(PAGE_SIZE << (get_order(size), flag));
+	ret = kmalloc(PAGE_SIZE << get_order(size), flag);
 
 	if (ret) {
 		memset(ret, 0, size);

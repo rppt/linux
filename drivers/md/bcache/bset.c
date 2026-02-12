@@ -326,13 +326,13 @@ int bch_btree_keys_alloc(struct btree_keys *b,
 
 	t->tree = bset_tree_bytes(b) < PAGE_SIZE
 		? kmalloc(bset_tree_bytes(b), gfp)
-		: kmalloc(PAGE_SIZE << (get_order(bset_tree_bytes(b), gfp)));
+		: kmalloc(PAGE_SIZE << get_order(bset_tree_bytes(b)), gfp);
 	if (!t->tree)
 		goto err;
 
 	t->prev = bset_prev_bytes(b) < PAGE_SIZE
 		? kmalloc(bset_prev_bytes(b), gfp)
-		: kmalloc(PAGE_SIZE << (get_order(bset_prev_bytes(b), gfp)));
+		: kmalloc(PAGE_SIZE << get_order(bset_prev_bytes(b)), gfp);
 	if (!t->prev)
 		goto err;
 

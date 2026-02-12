@@ -91,7 +91,7 @@ static __always_inline int clp_req(void *data, unsigned int lps)
 
 static void *clp_alloc_block(gfp_t gfp_mask)
 {
-	return kmalloc(PAGE_SIZE << (get_order(CLP_BLK_SIZE), gfp_mask));
+	return kmalloc(PAGE_SIZE << get_order(CLP_BLK_SIZE), gfp_mask);
 }
 
 static void clp_free_block(void *ptr)

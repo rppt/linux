@@ -1641,7 +1641,7 @@ err_register_defaults:
 	sctp_v4_pf_exit();
 	sctp_v6_pf_exit();
 	sctp_sysctl_unregister();
-	kfree((void *)(unsigned long)sctp_port_hashtable)));
+	kfree(sctp_port_hashtable);
 err_bhash_alloc:
 	sctp_transport_hashtable_destroy();
 err_thash_alloc:
@@ -1680,7 +1680,7 @@ static __exit void sctp_exit(void)
 
 	sctp_sysctl_unregister();
 
-	kfree((void *)(unsigned long)sctp_port_hashtable)));
+	kfree(sctp_port_hashtable);
 	kfree(sctp_ep_hashtable);
 	sctp_transport_hashtable_destroy();
 

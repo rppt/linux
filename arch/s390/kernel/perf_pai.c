@@ -378,7 +378,7 @@ static int pai_event_init(struct perf_event *event, int idx)
 		goto out;
 	/* Get a page to store last counter values for sampling */
 	if (a->sample_period) {
-		PAI_SAVE_AREA(event) =kzalloc(PAGE_SIZE, GFP_KERNEL);
+		PAI_SAVE_AREA(event) = (unsigned long)kzalloc(PAGE_SIZE, GFP_KERNEL);
 		if (!PAI_SAVE_AREA(event)) {
 			rc = -ENOMEM;
 			goto out;

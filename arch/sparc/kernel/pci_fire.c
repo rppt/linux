@@ -234,7 +234,7 @@ static int pci_fire_msiq_alloc(struct pci_pbm_info *pbm)
 	unsigned long pages, order, i;
 
 	order = get_order(512 * 1024);
-	pages =kmalloc(PAGE_SIZE << (order), GFP_KERNEL | __GFP_COMP);
+	pages = (unsigned long)kmalloc(PAGE_SIZE << order, GFP_KERNEL | __GFP_COMP);
 	if (pages == 0UL) {
 		printk(KERN_ERR "MSI: Cannot allocate MSI queues (o=%lu).\n",
 		       order);

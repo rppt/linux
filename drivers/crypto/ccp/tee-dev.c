@@ -33,7 +33,7 @@ static int tee_alloc_ring(struct psp_tee_device *tee, int ring_size)
 	/* We need actual physical address instead of DMA address, since
 	 * Trusted OS running on AMD Secure Processor will map this region
 	 */
-	start_addr = kmalloc(PAGE_SIZE << (get_order(ring_size), GFP_KERNEL));
+	start_addr = kmalloc(PAGE_SIZE << get_order(ring_size), GFP_KERNEL);
 	if (!start_addr)
 		return -ENOMEM;
 
