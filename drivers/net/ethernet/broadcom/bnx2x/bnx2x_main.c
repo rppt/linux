@@ -12533,7 +12533,7 @@ static void bnx2x_free_mcast_macs_list(struct list_head *mcast_group_list)
 				      struct bnx2x_mcast_list_elem_group,
 				      mcast_group_link);
 		list_del(&current_mcast_group->mcast_group_link);
-		free_page((unsigned long)current_mcast_group);
+		kfree(current_mcast_group);
 	}
 }
 
@@ -12551,8 +12551,7 @@ static int bnx2x_init_mcast_macs_list(struct bnx2x *bp,
 	netdev_for_each_mc_addr(ha, bp->dev) {
 		if (!offset) {
 			current_mcast_group =
-				(struct bnx2x_mcast_list_elem_group *)
-				__get_free_page(GFP_ATOMIC);
+				kmalloc(PAGE_SIZE, GFP_ATOMIC);
 			if (!current_mcast_group) {
 				bnx2x_free_mcast_macs_list(mcast_group_list);
 				BNX2X_ERR("Failed to allocate mc MAC list\n");
