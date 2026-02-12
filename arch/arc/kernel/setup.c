@@ -581,7 +581,7 @@ static int show_cpuinfo(struct seq_file *m, void *v)
 		goto done;
 	}
 
-	str = (char *)__get_free_page(GFP_KERNEL);
+	str = kmalloc(PAGE_SIZE, GFP_KERNEL);
 	if (!str)
 		goto done;
 
@@ -604,7 +604,7 @@ static int show_cpuinfo(struct seq_file *m, void *v)
 
 	seq_printf(m, arc_platform_smp_cpuinfo());
 
-	free_page((unsigned long)str);
+	kfree(str);
 done:
 	seq_printf(m, "\n");
 
