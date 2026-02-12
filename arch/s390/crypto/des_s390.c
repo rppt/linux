@@ -427,7 +427,7 @@ static void des_s390_exit(void)
 	while (des_s390_skciphers_num--)
 		crypto_unregister_skcipher(des_s390_skciphers_ptr[des_s390_skciphers_num]);
 	if (ctrblk)
-		free_page((unsigned long) ctrblk);
+		kfree(ctrblk);
 }
 
 static int __init des_s390_init(void)
@@ -468,7 +468,7 @@ static int __init des_s390_init(void)
 
 	if (cpacf_test_func(&kmctr_functions, CPACF_KMCTR_DEA) ||
 	    cpacf_test_func(&kmctr_functions, CPACF_KMCTR_TDEA_192)) {
-		ctrblk = (u8 *) __get_free_page(GFP_KERNEL);
+		ctrblk = kmalloc(PAGE_SIZE, GFP_KERNEL);
 		if (!ctrblk) {
 			ret = -ENOMEM;
 			goto out_err;
