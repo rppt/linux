@@ -361,7 +361,7 @@ static int __kasan_populate_vmalloc_do(unsigned long start, unsigned long end, g
 	unsigned int flags;
 	int ret = 0;
 
-	data.pages = (struct page **)__get_free_page(gfp_mask | __GFP_ZERO);
+	data.pages = kzalloc(PAGE_SIZE, gfp_mask);
 	if (!data.pages)
 		return -ENOMEM;
 
@@ -390,7 +390,7 @@ static int __kasan_populate_vmalloc_do(unsigned long start, unsigned long end, g
 		nr_total -= nr_pages;
 	}
 
-	free_page((unsigned long)data.pages);
+	kfree(data.pages);
 
 	return ret;
 }
