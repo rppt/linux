@@ -1646,9 +1646,8 @@ static inline int megasas_allocate_raid_maps(struct megasas_instance *instance)
 	for (i = 0; i < 2; i++) {
 		fusion->ld_map[i] = NULL;
 
-		fusion->ld_drv_map[i] = (void *)
-			__get_free_pages(__GFP_ZERO | GFP_KERNEL,
-					 fusion->drv_map_pages);
+		fusion->ld_drv_map[i] = kzalloc(fusion->drv_map_sz,
+						GFP_KERNEL);
 
 		if (!fusion->ld_drv_map[i]) {
 			fusion->ld_drv_map[i] = vzalloc(fusion->drv_map_sz);
@@ -1693,8 +1692,7 @@ ld_drv_map_alloc_fail:
 			if (is_vmalloc_addr(fusion->ld_drv_map[i]))
 				vfree(fusion->ld_drv_map[i]);
 			else
-				free_pages((ulong)fusion->ld_drv_map[i],
-					   fusion->drv_map_pages);
+				kfree(fusion->ld_drv_map[i]);
 		}
 	}
 
@@ -5311,8 +5309,8 @@ megasas_alloc_fusion_context(struct megasas_instance *instance)
 	fusion->log_to_span_pages = get_order(MAX_LOGICAL_DRIVES_EXT *
 					      sizeof(LD_SPAN_INFO));
 	fusion->log_to_span =
-		(PLD_SPAN_INFO)__get_free_pages(GFP_KERNEL | __GFP_ZERO,
-						fusion->log_to_span_pages);
+		kzalloc(array_size(MAX_LOGICAL_DRIVES_EXT,
+				   sizeof(LD_SPAN_INFO)), GFP_KERNEL);
 	if (!fusion->log_to_span) {
 		fusion->log_to_span =
 			vzalloc(array_size(MAX_LOGICAL_DRIVES_EXT,
@@ -5327,8 +5325,8 @@ megasas_alloc_fusion_context(struct megasas_instance *instance)
 	fusion->load_balance_info_pages = get_order(MAX_LOGICAL_DRIVES_EXT *
 		sizeof(struct LD_LOAD_BALANCE_INFO));
 	fusion->load_balance_info =
-		(struct LD_LOAD_BALANCE_INFO *)__get_free_pages(GFP_KERNEL | __GFP_ZERO,
-		fusion->load_balance_info_pages);
+		kzalloc(array_size(MAX_LOGICAL_DRIVES_EXT,
+				   sizeof(struct LD_LOAD_BALANCE_INFO)), GFP_KERNEL);
 	if (!fusion->load_balance_info) {
 		fusion->load_balance_info =
 			vzalloc(array_size(MAX_LOGICAL_DRIVES_EXT,
@@ -5351,16 +5349,14 @@ megasas_free_fusion_context(struct megasas_instance *instance)
 			if (is_vmalloc_addr(fusion->load_balance_info))
 				vfree(fusion->load_balance_info);
 			else
-				free_pages((ulong)fusion->load_balance_info,
-					fusion->load_balance_info_pages);
+				kfree(fusion->load_balance_info);
 		}
 
 		if (fusion->log_to_span) {
 			if (is_vmalloc_addr(fusion->log_to_span))
 				vfree(fusion->log_to_span);
 			else
-				free_pages((ulong)fusion->log_to_span,
-					   fusion->log_to_span_pages);
+				kfree(fusion->log_to_span);
 		}
 
 		kfree(fusion);
