@@ -22,6 +22,7 @@
  */
 
 #include <linux/acpi.h>
+#include <linux/slab.h>
 #include "i915_drv.h"
 #include "gvt.h"
 
@@ -224,9 +225,7 @@ int intel_vgpu_init_opregion(struct intel_vgpu *vgpu)
 	struct vbt v;
 
 	gvt_dbg_core("init vgpu%d opregion\n", vgpu->id);
-	vgpu_opregion(vgpu)->va = (void *)__get_free_pages(GFP_KERNEL |
-			__GFP_ZERO,
-			get_order(INTEL_GVT_OPREGION_SIZE));
+	vgpu_opregion(vgpu)->va = kzalloc(INTEL_GVT_OPREGION_SIZE, GFP_KERNEL);
 	if (!vgpu_opregion(vgpu)->va) {
 		gvt_err("fail to get memory for vgpu virt opregion\n");
 		return -ENOMEM;
@@ -290,8 +289,7 @@ void intel_vgpu_clean_opregion(struct intel_vgpu *vgpu)
 		return;
 
 	/* Guest opregion is released by VFIO */
-	free_pages((unsigned long)vgpu_opregion(vgpu)->va,
-		   get_order(INTEL_GVT_OPREGION_SIZE));
+	kfree(vgpu_opregion(vgpu)->va);
 
 	vgpu_opregion(vgpu)->va = NULL;
 
