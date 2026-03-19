@@ -60,7 +60,7 @@ static void cmdline_add_initrd(struct kimage *image, unsigned long *cmdline_tmpl
 static int prepare_elf_headers(void **addr, unsigned long *sz)
 {
 	int ret, nr_ranges;
-	uint64_t i;
+	memblock_range_idx_t i;
 	phys_addr_t start, end;
 	struct crash_mem *cmem;
 

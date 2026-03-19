@@ -237,7 +237,7 @@ void __init pmsav7_adjust_lowmem_bounds(void)
 	unsigned int mem_max_regions;
 	bool first = true;
 	int num;
-	u64 i;
+	memblock_range_idx_t i;
 
 	/* Free-up PMSAv7_PROBE_REGION */
 	mpu_min_region_order = __mpu_min_region_order();

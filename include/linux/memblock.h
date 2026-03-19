@@ -200,23 +200,22 @@ static inline void __next_physmem_range(memblock_range_idx_t *idx,
 
 /**
  * for_each_physmem_range - iterate through physmem areas not included in type.
- * @i: u64 used as loop variable
+ * @i: memblock_range_idx_t used as loop variable
  * @type: ptr to memblock_type which excludes from the iteration, can be %NULL
  * @p_start: ptr to phys_addr_t for start address of the range, can be %NULL
  * @p_end: ptr to phys_addr_t for end address of the range, can be %NULL
  */
 #define for_each_physmem_range(i, type, p_start, p_end)			\
-	for (i = 0, __next_physmem_range((memblock_range_idx_t *)&(i),	\
-					 type, p_start, p_end);		\
-	     i != (u64)ULLONG_MAX;					\
-	     __next_physmem_range((memblock_range_idx_t *)&(i),		\
-				  type, p_start, p_end))
+	for (i = (memblock_range_idx_t){ 0 },				\
+		     __next_physmem_range(&(i), type, p_start, p_end);	\
+	     (i).__idx != (u64)ULLONG_MAX;				\
+	     __next_physmem_range(&(i), type, p_start, p_end))
 #endif /* CONFIG_HAVE_MEMBLOCK_PHYS_MAP */
 
 /**
  * __for_each_mem_range - iterate through memblock areas from type_a and not
  * included in type_b. Or just type_a if type_b is NULL.
- * @i: u64 used as loop variable
+ * @i: memblock_range_idx_t used as loop variable
  * @type_a: ptr to memblock_type to iterate
  * @type_b: ptr to memblock_type which excludes from the iteration
  * @nid: node selector, %NUMA_NO_NODE for all nodes
@@ -227,18 +226,17 @@ static inline void __next_physmem_range(memblock_range_idx_t *idx,
  */
 #define __for_each_mem_range(i, type_a, type_b, nid, flags,		\
 			   p_start, p_end, p_nid)			\
-	for (i = 0, __next_mem_range((memblock_range_idx_t *)&(i),	\
-				     nid, flags, type_a, type_b,	\
-				     p_start, p_end, p_nid);		\
-	     i != (u64)ULLONG_MAX;					\
-	     __next_mem_range((memblock_range_idx_t *)&(i),		\
-			      nid, flags, type_a, type_b,		\
+	for (i = (memblock_range_idx_t){ 0 },				\
+		     __next_mem_range(&(i), nid, flags, type_a, type_b,	\
+				      p_start, p_end, p_nid);		\
+	     (i).__idx != (u64)ULLONG_MAX;				\
+	     __next_mem_range(&(i), nid, flags, type_a, type_b,	\
 			      p_start, p_end, p_nid))
 
 /**
  * __for_each_mem_range_rev - reverse iterate through memblock areas from
  * type_a and not included in type_b. Or just type_a if type_b is NULL.
- * @i: u64 used as loop variable
+ * @i: memblock_range_idx_t used as loop variable
  * @type_a: ptr to memblock_type to iterate
  * @type_b: ptr to memblock_type which excludes from the iteration
  * @nid: node selector, %NUMA_NO_NODE for all nodes
@@ -249,18 +247,16 @@ static inline void __next_physmem_range(memblock_range_idx_t *idx,
  */
 #define __for_each_mem_range_rev(i, type_a, type_b, nid, flags,		\
 				 p_start, p_end, p_nid)			\
-	for (i = (u64)ULLONG_MAX,					\
-		     __next_mem_range_rev(				\
-			(memblock_range_idx_t *)&(i), nid, flags,	\
-			type_a, type_b, p_start, p_end, p_nid);	\
-	     i != (u64)ULLONG_MAX;					\
-	     __next_mem_range_rev((memblock_range_idx_t *)&(i),		\
-				  nid, flags, type_a, type_b,		\
+	for (i = (memblock_range_idx_t){ .__idx = (u64)ULLONG_MAX },	\
+		     __next_mem_range_rev(&(i), nid, flags, type_a,	\
+					  type_b, p_start, p_end, p_nid);\
+	     (i).__idx != (u64)ULLONG_MAX;				\
+	     __next_mem_range_rev(&(i), nid, flags, type_a, type_b,	\
 				  p_start, p_end, p_nid))
 
 /**
  * for_each_mem_range - iterate through memory areas.
- * @i: u64 used as loop variable
+ * @i: memblock_range_idx_t used as loop variable
  * @p_start: ptr to phys_addr_t for start address of the range, can be %NULL
  * @p_end: ptr to phys_addr_t for end address of the range, can be %NULL
  */
@@ -272,7 +268,7 @@ static inline void __next_physmem_range(memblock_range_idx_t *idx,
 /**
  * for_each_mem_range_rev - reverse iterate through memblock areas from
  * type_a and not included in type_b. Or just type_a if type_b is NULL.
- * @i: u64 used as loop variable
+ * @i: memblock_range_idx_t used as loop variable
  * @p_start: ptr to phys_addr_t for start address of the range, can be %NULL
  * @p_end: ptr to phys_addr_t for end address of the range, can be %NULL
  */
@@ -283,7 +279,7 @@ static inline void __next_physmem_range(memblock_range_idx_t *idx,
 
 /**
  * for_each_reserved_mem_range - iterate over all reserved memblock areas
- * @i: u64 used as loop variable
+ * @i: memblock_range_idx_t used as loop variable
  * @p_start: ptr to phys_addr_t for start address of the range, can be %NULL
  * @p_end: ptr to phys_addr_t for end address of the range, can be %NULL
  *
@@ -346,7 +342,7 @@ void __next_mem_pfn_range(int *idx, int nid, unsigned long *out_start_pfn,
 
 /**
  * for_each_free_mem_range - iterate through free memblock areas
- * @i: u64 used as loop variable
+ * @i: memblock_range_idx_t used as loop variable
  * @nid: node selector, %NUMA_NO_NODE for all nodes
  * @flags: pick from blocks based on memory attributes
  * @p_start: ptr to phys_addr_t for start address of the range, can be %NULL
@@ -362,7 +358,7 @@ void __next_mem_pfn_range(int *idx, int nid, unsigned long *out_start_pfn,
 
 /**
  * for_each_free_mem_range_reverse - rev-iterate through free memblock areas
- * @i: u64 used as loop variable
+ * @i: memblock_range_idx_t used as loop variable
  * @nid: node selector, %NUMA_NO_NODE for all nodes
  * @flags: pick from blocks based on memory attributes
  * @p_start: ptr to phys_addr_t for start address of the range, can be %NULL

@@ -1122,7 +1122,7 @@ static void __init map_mem(pgd_t *pgdp)
 	phys_addr_t start, end;
 	phys_addr_t early_kfence_pool;
 	int flags = NO_EXEC_MAPPINGS;
-	u64 i;
+	memblock_range_idx_t i;
 
 	/*
 	 * Setting hierarchical PXNTable attributes on table entries covering
@@ -2084,7 +2084,7 @@ static void validate_bootmem_online(void)
 {
 	phys_addr_t start, end, addr;
 	struct mem_section *ms;
-	u64 i;
+	memblock_range_idx_t i;
 
 	/*
 	 * Scanning across all memblock might be expensive

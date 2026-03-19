@@ -1197,7 +1197,7 @@ static void __init add_node_ranges(void)
 {
 	phys_addr_t start, end;
 	unsigned long prev_max;
-	u64 i;
+	memblock_range_idx_t i;
 
 memblock_resized:
 	prev_max = memblock.memory.max;

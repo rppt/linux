@@ -588,7 +588,7 @@ static int kexec_walk_memblock(struct kexec_buf *kbuf,
 			       int (*func)(struct resource *, void *))
 {
 	int ret = 0;
-	u64 i;
+	memblock_range_idx_t i;
 	phys_addr_t mstart, mend;
 	struct resource res = { };
 

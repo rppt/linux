@@ -856,7 +856,7 @@ static void __init request_standard_resources(const struct machine_desc *mdesc)
 {
 	phys_addr_t start, end, res_end;
 	struct resource *res;
-	u64 i;
+	memblock_range_idx_t i;
 
 	kernel_code.start   = virt_to_phys(_text);
 	kernel_code.end     = virt_to_phys(__init_begin - 1);

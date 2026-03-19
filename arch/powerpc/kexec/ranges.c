@@ -580,7 +580,7 @@ static int crash_exclude_mem_range_guarded(struct crash_mem **mem_ranges,
 int get_crash_memory_ranges(struct crash_mem **mem_ranges)
 {
 	phys_addr_t base, end;
-	u64 i;
+	memblock_range_idx_t i;
 	int ret;
 
 	for_each_mem_range(i, &base, &end) {

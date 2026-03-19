@@ -492,7 +492,7 @@ static void __init setup_resources(void)
 	struct resource *res, *std_res, *sub_res;
 	phys_addr_t start, end;
 	int j;
-	u64 i;
+	memblock_range_idx_t i;
 
 	code_resource.start = __pa_symbol(_text);
 	code_resource.end = __pa_symbol(_etext) - 1;
@@ -754,7 +754,7 @@ static void __init reserve_kernel(void)
 static void __init setup_memory(void)
 {
 	phys_addr_t start, end;
-	u64 i;
+	memblock_range_idx_t i;
 
 	/*
 	 * Init storage key for present memory

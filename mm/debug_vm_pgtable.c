@@ -1091,7 +1091,7 @@ static void  __init phys_align_check(phys_addr_t pstart,
 
 static void __init init_fixed_pfns(struct pgtable_debug_args *args)
 {
-	u64 idx;
+	memblock_range_idx_t idx;
 	phys_addr_t phys, pstart, pend;
 
 	/*

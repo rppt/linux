@@ -74,7 +74,7 @@ static void __init memtest(u64 pattern, phys_addr_t start_phys, phys_addr_t size
 
 static void __init do_one_pass(u64 pattern, phys_addr_t start, phys_addr_t end)
 {
-	u64 i;
+	memblock_range_idx_t i;
 	phys_addr_t this_start, this_end;
 
 	for_each_free_mem_range(i, NUMA_NO_NODE, MEMBLOCK_NONE, &this_start,

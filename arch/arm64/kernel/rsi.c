@@ -62,7 +62,7 @@ static bool rsi_version_matches(void)
 
 static void __init arm64_rsi_setup_memory(void)
 {
-	u64 i;
+	memblock_range_idx_t i;
 	phys_addr_t start, end;
 
 	/*

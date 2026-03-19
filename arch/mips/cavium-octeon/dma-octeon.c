@@ -192,7 +192,7 @@ void __init plat_swiotlb_setup(void)
 	phys_addr_t max_addr;
 	phys_addr_t addr_size;
 	size_t swiotlbsize;
-	u64 i;
+	memblock_range_idx_t i;
 
 	max_addr = 0;
 	addr_size = 0;

@@ -26,7 +26,7 @@
 static gfp_t xen_swiotlb_gfp(void)
 {
 	phys_addr_t base;
-	u64 i;
+	memblock_range_idx_t i;
 
 	for_each_mem_range(i, &base, NULL) {
 		if (base < (phys_addr_t)0xffffffff) {

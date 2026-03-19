@@ -230,7 +230,7 @@ early_param("mem", early_parse_mem);
 static void __init arch_reserve_vmcore(void)
 {
 #ifdef CONFIG_PROC_VMCORE
-	u64 i;
+	memblock_range_idx_t i;
 	phys_addr_t start, end;
 
 	if (!is_kdump_kernel())
@@ -540,7 +540,8 @@ arch_initcall(arch_reserve_pio_range);
 
 static int __init reserve_memblock_reserved_regions(void)
 {
-	u64 i, j;
+	u64 i;
+	memblock_range_idx_t j;
 
 	for (i = 0; i < num_standard_resources; ++i) {
 		struct resource *mem = &standard_resources[i];

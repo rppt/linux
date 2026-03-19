@@ -2283,7 +2283,7 @@ static void its_free_prop_table(struct page *prop_page)
 static bool gic_check_reserved_range(phys_addr_t addr, unsigned long size)
 {
 	phys_addr_t start, end, addr_end;
-	u64 i;
+	memblock_range_idx_t i;
 
 	/*
 	 * We don't bother checking for a kdump kernel as by

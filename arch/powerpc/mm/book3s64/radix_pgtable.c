@@ -421,7 +421,7 @@ static void __init radix_init_pgtable(void)
 	phys_addr_t kfence_pool;
 	unsigned long rts_field;
 	phys_addr_t start, end;
-	u64 i;
+	memblock_range_idx_t i;
 
 	/* We don't support slb for radix */
 	slb_set_size(0);

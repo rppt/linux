@@ -76,7 +76,7 @@ void __init kmsan_init_shadow(void)
 {
 	const size_t nd_size = sizeof(pg_data_t);
 	phys_addr_t p_start, p_end;
-	u64 loop;
+	memblock_range_idx_t loop;
 	int nid;
 
 	for_each_reserved_mem_range(loop, &p_start, &p_end)

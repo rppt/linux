@@ -145,7 +145,7 @@ static void __init find_limits(unsigned long *min, unsigned long *max_low,
 static void __init adjust_lowmem_bounds(void)
 {
 	phys_addr_t block_start, block_end;
-	u64 i;
+	memblock_range_idx_t i;
 	phys_addr_t memblock_limit = 0;
 
 	for_each_mem_range(i, &block_start, &block_end) {

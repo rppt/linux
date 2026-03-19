@@ -245,7 +245,8 @@ static void __init request_standard_resources(void)
 
 static int __init reserve_memblock_reserved_regions(void)
 {
-	u64 i, j;
+	u64 i;
+	memblock_range_idx_t j;
 
 	for (i = 0; i < num_standard_resources; ++i) {
 		struct resource *mem = &standard_resources[i];

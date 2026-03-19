@@ -1313,7 +1313,7 @@ static void __init calc_nr_kernel_pages(void)
 {
 	unsigned long start_pfn, end_pfn;
 	phys_addr_t start_addr, end_addr;
-	u64 u;
+	memblock_range_idx_t u;
 #ifdef CONFIG_HIGHMEM
 	unsigned long high_zone_low = arch_zone_lowest_possible_pfn[ZONE_HIGHMEM];
 #endif
@@ -2062,7 +2062,7 @@ deferred_init_memmap_chunk(unsigned long start_pfn, unsigned long end_pfn,
 	int nid = zone_to_nid(zone);
 	unsigned long nr_pages = 0;
 	phys_addr_t start, end;
-	u64 i = 0;
+	memblock_range_idx_t i;
 
 	for_each_free_mem_range(i, nid, 0, &start, &end, NULL) {
 		unsigned long spfn = PFN_UP(start);

@@ -113,7 +113,7 @@ static void __init __mapin_ram_chunk(unsigned long offset, unsigned long top)
 void __init mapin_ram(void)
 {
 	phys_addr_t base, end;
-	u64 i;
+	memblock_range_idx_t i;
 
 	for_each_mem_range(i, &base, &end) {
 		phys_addr_t top = min(end, total_lowmem);

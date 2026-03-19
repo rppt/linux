@@ -420,7 +420,7 @@ static void __init mips_reserve_vmcore(void)
 {
 #ifdef CONFIG_PROC_VMCORE
 	phys_addr_t start, end;
-	u64 i;
+	memblock_range_idx_t i;
 
 	if (!elfcorehdr_size) {
 		for_each_mem_range(i, &start, &end) {
@@ -679,7 +679,7 @@ static void __init arch_mem_init(char **cmdline_p)
 static void __init resource_init(void)
 {
 	phys_addr_t start, end;
-	u64 i;
+	memblock_range_idx_t i;
 
 	if (UNCAC_BASE != IO_BASE)
 		return;

@@ -327,7 +327,7 @@ void free_initmem(void)
 static int __init add_system_ram_resources(void)
 {
 	phys_addr_t start, end;
-	u64 i;
+	memblock_range_idx_t i;
 
 	for_each_mem_range(i, &start, &end) {
 		struct resource *res;

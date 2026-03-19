@@ -237,7 +237,7 @@ __memblock_find_range_bottom_up(phys_addr_t start, phys_addr_t end,
 				enum memblock_flags flags)
 {
 	phys_addr_t this_start, this_end, cand;
-	u64 i;
+	memblock_range_idx_t i;
 
 	for_each_free_mem_range(i, nid, flags, &this_start, &this_end, NULL) {
 		this_start = clamp(this_start, start, end);
@@ -272,7 +272,7 @@ __memblock_find_range_top_down(phys_addr_t start, phys_addr_t end,
 			       enum memblock_flags flags)
 {
 	phys_addr_t this_start, this_end, cand;
-	u64 i;
+	memblock_range_idx_t i;
 
 	for_each_free_mem_range_reverse(i, nid, flags, &this_start, &this_end,
 					NULL) {
@@ -965,7 +965,7 @@ __init void memmap_init_kho_scratch_pages(void)
 	phys_addr_t start, end;
 	unsigned long pfn;
 	int nid;
-	u64 i;
+	memblock_range_idx_t i;
 
 	if (!IS_ENABLED(CONFIG_DEFERRED_STRUCT_PAGE_INIT))
 		return;
@@ -2294,7 +2294,7 @@ static unsigned long __init free_low_memory_core_early(void)
 {
 	unsigned long count = 0;
 	phys_addr_t start, end;
-	u64 i;
+	memblock_range_idx_t i;
 
 	memblock_clear_hotplug(0, -1);
 

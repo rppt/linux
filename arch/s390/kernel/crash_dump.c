@@ -484,7 +484,7 @@ static int get_cpu_cnt(void)
 static int get_mem_chunk_cnt(void)
 {
 	int cnt = 0;
-	u64 idx;
+	memblock_range_idx_t idx;
 
 	for_each_physmem_range(idx, &oldmem_type, NULL, NULL)
 		cnt++;
@@ -511,7 +511,7 @@ static void loads_init(Elf64_Phdr *phdr, bool os_info_has_vm)
 {
 	unsigned long old_identity_base = 0;
 	phys_addr_t start, end;
-	u64 idx;
+	memblock_range_idx_t idx;
 
 	if (os_info_has_vm)
 		old_identity_base = os_info_old_value(OS_INFO_IDENTITY_BASE);

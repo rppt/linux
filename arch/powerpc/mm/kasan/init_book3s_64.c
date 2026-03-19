@@ -51,7 +51,8 @@ void __init kasan_init(void)
 	void *k_start = kasan_mem_to_shadow((void *)RADIX_VMALLOC_END);
 	void *k_end = kasan_mem_to_shadow((void *)RADIX_VMEMMAP_END);
 	phys_addr_t start, end;
-	u64 i;
+	memblock_range_idx_t mi;
+	int i;
 	pte_t zero_pte = pfn_pte(virt_to_pfn(kasan_early_shadow_page), PAGE_KERNEL);
 
 	if (!early_radix_enabled()) {
@@ -59,7 +60,7 @@ void __init kasan_init(void)
 		return;
 	}
 
-	for_each_mem_range(i, &start, &end)
+	for_each_mem_range(mi, &start, &end)
 		kasan_init_phys_region(phys_to_virt(start), phys_to_virt(end));
 
 	for (i = 0; i < PTRS_PER_PTE; i++)

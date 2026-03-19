@@ -210,7 +210,7 @@ static int __init create_mapping(void *start, void *end)
 void __init kasan_init(void)
 {
 	phys_addr_t pa_start, pa_end;
-	u64 i;
+	memblock_range_idx_t i;
 
 	/*
 	 * We are going to perform proper setup of shadow memory.

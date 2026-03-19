@@ -537,7 +537,7 @@ int __init cma_declare_contiguous_multi(phys_addr_t total_size,
 	LIST_HEAD(final_ranges);
 	struct list_head *mp, *next;
 	int ret, nr = 1;
-	u64 i;
+	memblock_range_idx_t i;
 	struct cma *cma;
 
 	/*

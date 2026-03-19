@@ -92,7 +92,7 @@ early_param("memory_corruption_check_size", set_corruption_check_size);
 void __init setup_bios_corruption_check(void)
 {
 	phys_addr_t start, end;
-	u64 i;
+	memblock_range_idx_t i;
 
 	if (memory_corruption_check == -1) {
 		memory_corruption_check =

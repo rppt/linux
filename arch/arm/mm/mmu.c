@@ -1185,7 +1185,8 @@ phys_addr_t arm_lowmem_limit __initdata = 0;
 void __init adjust_lowmem_bounds(void)
 {
 	phys_addr_t block_start, block_end, memblock_limit = 0;
-	u64 vmalloc_limit, i;
+	u64 vmalloc_limit;
+	memblock_range_idx_t i;
 	phys_addr_t lowmem_limit = 0;
 
 	/*
@@ -1477,7 +1478,7 @@ static void __init kmap_init(void)
 static void __init map_lowmem(void)
 {
 	phys_addr_t start, end;
-	u64 i;
+	memblock_range_idx_t i;
 
 	/* Map all the lowmem memory banks. */
 	for_each_mem_range(i, &start, &end) {

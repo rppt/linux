@@ -244,7 +244,8 @@ static bool is_fadump_mem_area_contiguous(u64 d_start, u64 d_end)
 {
 	phys_addr_t reg_start, reg_end;
 	bool ret = false;
-	u64 i, start, end;
+	memblock_range_idx_t i;
+	u64 start, end;
 
 	for_each_mem_range(i, &reg_start, &reg_end) {
 		start = max_t(u64, d_start, reg_start);
@@ -453,7 +454,7 @@ static int __init fadump_get_boot_mem_regions(void)
 	unsigned long mem_size = fw_dump.boot_memory_size;
 	phys_addr_t reg_start, reg_end;
 	int ret = 1;
-	u64 i;
+	memblock_range_idx_t i;
 
 	fw_dump.boot_mem_regs_cnt = 0;
 
@@ -520,13 +521,14 @@ static u64 __init fadump_locate_reserve_mem(u64 base, u64 size)
 	struct fadump_memory_range *mrngs;
 	phys_addr_t mstart, mend;
 	int idx = 0;
-	u64 i, ret = 0;
+	memblock_range_idx_t i;
+	u64 ret = 0;
 
 	mrngs = reserved_mrange_info.mem_ranges;
 	for_each_free_mem_range(i, NUMA_NO_NODE, MEMBLOCK_NONE,
 				&mstart, &mend, NULL) {
-		pr_debug("%llu) mstart: %llx, mend: %llx, base: %llx\n",
-			 i, mstart, mend, base);
+		pr_debug("mstart: %llx, mend: %llx, base: %llx\n",
+			 mstart, mend, base);
 
 		if (mstart > base)
 			base = PAGE_ALIGN(mstart);
@@ -1006,7 +1008,9 @@ static void __init fadump_populate_elfcorehdr(struct fadump_crash_info_header *f
 	struct elfhdr *elf;
 	struct elf_phdr *phdr;
 	u64 boot_mem_dest_offset;
-	unsigned long long i, ra_start, ra_end, ra_size, mstart, mend;
+	unsigned long long ra_start, ra_end, ra_size, mstart, mend;
+	memblock_range_idx_t mi;
+	int i;
 
 	bufp = (char *) fw_dump.elfcorehdr_addr;
 	fadump_init_elfcore_header(bufp);
@@ -1067,7 +1071,7 @@ static void __init fadump_populate_elfcorehdr(struct fadump_crash_info_header *f
 	ra_end = ra_start + ra_size;
 
 	phdr = (struct elf_phdr *)bufp;
-	for_each_mem_range(i, &mstart, &mend) {
+	for_each_mem_range(mi, &mstart, &mend) {
 		/* Boot memory regions already added, skip them now */
 		if (mstart < fw_dump.boot_mem_top) {
 			if (mend > fw_dump.boot_mem_top)
@@ -1870,7 +1874,8 @@ int __init fadump_reserve_mem(void)
 /* Preserve everything above the base address */
 static void __init fadump_reserve_crash_area(u64 base)
 {
-	u64 i, mstart, mend, msize;
+	memblock_range_idx_t i;
+	u64 mstart, mend, msize;
 
 	for_each_mem_range(i, &mstart, &mend) {
 		msize  = mend - mstart;

@@ -1279,7 +1279,7 @@ static void __init create_linear_mapping_page_table(void)
 {
 	phys_addr_t start, end;
 	phys_addr_t kfence_pool __maybe_unused;
-	u64 i;
+	memblock_range_idx_t i;
 
 #ifdef CONFIG_STRICT_KERNEL_RWX
 	phys_addr_t ktext_start = __pa_symbol(_start);

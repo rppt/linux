@@ -1424,7 +1424,7 @@ fs_initcall(kho_init);
 static void __init kho_release_scratch(void)
 {
 	phys_addr_t start, end;
-	u64 i;
+	memblock_range_idx_t i;
 
 	memmap_init_kho_scratch_pages();
 

@@ -586,7 +586,8 @@ static void __init
 mvebu_mbus_find_bridge_hole(uint64_t *start, uint64_t *end)
 {
 	phys_addr_t reg_start, reg_end;
-	uint64_t i, s = 0;
+	memblock_range_idx_t i;
+	uint64_t s = 0;
 
 	for_each_mem_range(i, &reg_start, &reg_end) {
 		/*

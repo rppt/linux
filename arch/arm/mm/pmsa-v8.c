@@ -96,7 +96,7 @@ void __init pmsav8_adjust_lowmem_bounds(void)
 	phys_addr_t mem_end;
 	phys_addr_t reg_start, reg_end;
 	bool first = true;
-	u64 i;
+	memblock_range_idx_t i;
 
 	for_each_mem_range(i, &reg_start, &reg_end) {
 		if (first) {

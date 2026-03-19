@@ -483,7 +483,8 @@ static void __init create_tmp_mapping(void)
 void __init kasan_init(void)
 {
 	phys_addr_t p_start, p_end;
-	u64 i;
+	memblock_range_idx_t mi;
+	int i;
 
 	create_tmp_mapping();
 	csr_write(CSR_SATP, PFN_DOWN(__pa(tmp_pg_dir)) | satp_mode);
@@ -508,7 +509,7 @@ void __init kasan_init(void)
 	}
 
 	/* Populate the linear mapping */
-	for_each_mem_range(i, &p_start, &p_end) {
+	for_each_mem_range(mi, &p_start, &p_end) {
 		void *start = (void *)__va(p_start);
 		void *end = (void *)__va(p_end);
 

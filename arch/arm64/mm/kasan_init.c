@@ -304,7 +304,8 @@ static void __init kasan_init_shadow(void)
 	u64 mod_shadow_start;
 	u64 vmalloc_shadow_end;
 	phys_addr_t pa_start, pa_end;
-	u64 i;
+	memblock_range_idx_t mi;
+	int i;
 
 	kimg_shadow_start = (u64)kasan_mem_to_shadow(KERNEL_START) & PAGE_MASK;
 	kimg_shadow_end = PAGE_ALIGN((u64)kasan_mem_to_shadow(KERNEL_END));
@@ -349,7 +350,7 @@ static void __init kasan_init_shadow(void)
 	kasan_populate_early_shadow((void *)vmalloc_shadow_end,
 				    (void *)KASAN_SHADOW_END);
 
-	for_each_mem_range(i, &pa_start, &pa_end) {
+	for_each_mem_range(mi, &pa_start, &pa_end) {
 		void *start = (void *)__phys_to_virt(pa_start);
 		void *end = (void *)__phys_to_virt(pa_end);
 

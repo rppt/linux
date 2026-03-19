@@ -266,8 +266,9 @@ static void __init clear_pgds(unsigned long start, unsigned long end)
 
 void __init kasan_init(void)
 {
-	u64 i;
+	memblock_range_idx_t mi;
 	phys_addr_t pa_start, pa_end;
+	int i;
 
 	/*
 	 * If PGDIR_SIZE is too large for cpu_vabits, KASAN_SHADOW_END will
@@ -301,7 +302,7 @@ void __init kasan_init(void)
 					mem_to_shadow((void *)KFENCE_AREA_END));
 
 	/* Populate the linear mapping */
-	for_each_mem_range(i, &pa_start, &pa_end) {
+	for_each_mem_range(mi, &pa_start, &pa_end) {
 		void *start = (void *)phys_to_virt(pa_start);
 		void *end   = (void *)phys_to_virt(pa_end);
 

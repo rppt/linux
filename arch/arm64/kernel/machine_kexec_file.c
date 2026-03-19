@@ -45,7 +45,7 @@ static int prepare_elf_headers(void **addr, unsigned long *sz)
 	struct crash_mem *cmem;
 	unsigned int nr_ranges;
 	int ret;
-	u64 i;
+	memblock_range_idx_t i;
 	phys_addr_t start, end;
 
 	nr_ranges = 2; /* for exclusion of crashkernel region */

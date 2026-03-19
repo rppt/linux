@@ -138,7 +138,7 @@ void __init kasan_mmu_init(void)
 void __init kasan_init(void)
 {
 	phys_addr_t base, end;
-	u64 i;
+	memblock_range_idx_t i;
 	int ret;
 
 	for_each_mem_range(i, &base, &end) {
