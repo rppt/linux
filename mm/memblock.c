@@ -1188,7 +1188,7 @@ static bool should_skip_region(struct memblock_type *type,
 
 /**
  * __next_mem_range - next function for for_each_free_mem_range() etc.
- * @idx: pointer to u64 loop variable
+ * @idx: pointer to memblock_range_idx_t loop variable
  * @nid: node selector, %NUMA_NO_NODE for all nodes
  * @flags: pick from blocks based on memory attributes
  * @type_a: pointer to memblock_type from where the range is taken
@@ -1212,13 +1212,14 @@ static bool should_skip_region(struct memblock_type *type,
  * As both region arrays are sorted, the function advances the two indices
  * in lockstep and returns each intersection.
  */
-void __next_mem_range(u64 *idx, int nid, enum memblock_flags flags,
+void __next_mem_range(memblock_range_idx_t *idx, int nid,
+		      enum memblock_flags flags,
 		      struct memblock_type *type_a,
 		      struct memblock_type *type_b, phys_addr_t *out_start,
 		      phys_addr_t *out_end, int *out_nid)
 {
-	int idx_a = *idx & 0xffffffff;
-	int idx_b = *idx >> 32;
+	int idx_a = idx->__idx & 0xffffffff;
+	int idx_b = idx->__idx >> 32;
 
 	for (; idx_a < type_a->cnt; idx_a++) {
 		struct memblock_region *m = &type_a->regions[idx_a];
@@ -1238,7 +1239,7 @@ void __next_mem_range(u64 *idx, int nid, enum memblock_flags flags,
 			if (out_nid)
 				*out_nid = m_nid;
 			idx_a++;
-			*idx = (u32)idx_a | (u64)idx_b << 32;
+			idx->__idx = (u32)idx_a | (u64)idx_b << 32;
 			return;
 		}
 
@@ -1276,20 +1277,20 @@ void __next_mem_range(u64 *idx, int nid, enum memblock_flags flags,
 					idx_a++;
 				else
 					idx_b++;
-				*idx = (u32)idx_a | (u64)idx_b << 32;
+				idx->__idx = (u32)idx_a | (u64)idx_b << 32;
 				return;
 			}
 		}
 	}
 
 	/* signal end of iteration */
-	*idx = ULLONG_MAX;
+	idx->__idx = ULLONG_MAX;
 }
 
 /**
  * __next_mem_range_rev - generic next function for for_each_*_range_rev()
  *
- * @idx: pointer to u64 loop variable
+ * @idx: pointer to memblock_range_idx_t loop variable
  * @nid: node selector, %NUMA_NO_NODE for all nodes
  * @flags: pick from blocks based on memory attributes
  * @type_a: pointer to memblock_type from where the range is taken
@@ -1303,17 +1304,17 @@ void __next_mem_range(u64 *idx, int nid, enum memblock_flags flags,
  *
  * Reverse of __next_mem_range().
  */
-void __init_memblock __next_mem_range_rev(u64 *idx, int nid,
+void __init_memblock __next_mem_range_rev(memblock_range_idx_t *idx, int nid,
 					  enum memblock_flags flags,
 					  struct memblock_type *type_a,
 					  struct memblock_type *type_b,
 					  phys_addr_t *out_start,
 					  phys_addr_t *out_end, int *out_nid)
 {
-	int idx_a = *idx & 0xffffffff;
-	int idx_b = *idx >> 32;
+	int idx_a = idx->__idx & 0xffffffff;
+	int idx_b = idx->__idx >> 32;
 
-	if (*idx == (u64)ULLONG_MAX) {
+	if (idx->__idx == (u64)ULLONG_MAX) {
 		idx_a = type_a->cnt - 1;
 		if (type_b != NULL)
 			idx_b = type_b->cnt;
@@ -1339,7 +1340,7 @@ void __init_memblock __next_mem_range_rev(u64 *idx, int nid,
 			if (out_nid)
 				*out_nid = m_nid;
 			idx_a--;
-			*idx = (u32)idx_a | (u64)idx_b << 32;
+			idx->__idx = (u32)idx_a | (u64)idx_b << 32;
 			return;
 		}
 
@@ -1372,13 +1373,13 @@ void __init_memblock __next_mem_range_rev(u64 *idx, int nid,
 					idx_a--;
 				else
 					idx_b--;
-				*idx = (u32)idx_a | (u64)idx_b << 32;
+				idx->__idx = (u32)idx_a | (u64)idx_b << 32;
 				return;
 			}
 		}
 	}
 	/* signal end of iteration */
-	*idx = ULLONG_MAX;
+	idx->__idx = ULLONG_MAX;
 }
 
 /*

@@ -161,13 +161,25 @@ int memblock_clear_kho_scratch(phys_addr_t base, phys_addr_t size);
 void memblock_free(void *ptr, size_t size);
 void reset_all_zones_managed_pages(void);
 
+/**
+ * typedef memblock_range_idx_t - opaque type for memblock range iterator index
+ *
+ * Encodes combined indexes to memblock.memory and memblock.reserved arrays.
+ * Users should not access the internals directly.
+ */
+typedef struct memblock_range_idx {
+	u64 __idx;
+} memblock_range_idx_t;
+
 /* Low level functions */
-void __next_mem_range(u64 *idx, int nid, enum memblock_flags flags,
+void __next_mem_range(memblock_range_idx_t *idx, int nid,
+		      enum memblock_flags flags,
 		      struct memblock_type *type_a,
 		      struct memblock_type *type_b, phys_addr_t *out_start,
 		      phys_addr_t *out_end, int *out_nid);
 
-void __next_mem_range_rev(u64 *idx, int nid, enum memblock_flags flags,
+void __next_mem_range_rev(memblock_range_idx_t *idx, int nid,
+			  enum memblock_flags flags,
 			  struct memblock_type *type_a,
 			  struct memblock_type *type_b, phys_addr_t *out_start,
 			  phys_addr_t *out_end, int *out_nid);
@@ -175,7 +187,8 @@ void __next_mem_range_rev(u64 *idx, int nid, enum memblock_flags flags,
 void memblock_free_late(phys_addr_t base, phys_addr_t size);
 
 #ifdef CONFIG_HAVE_MEMBLOCK_PHYS_MAP
-static inline void __next_physmem_range(u64 *idx, struct memblock_type *type,
+static inline void __next_physmem_range(memblock_range_idx_t *idx,
+					struct memblock_type *type,
 					phys_addr_t *out_start,
 					phys_addr_t *out_end)
 {
@@ -193,9 +206,11 @@ static inline void __next_physmem_range(u64 *idx, struct memblock_type *type,
  * @p_end: ptr to phys_addr_t for end address of the range, can be %NULL
  */
 #define for_each_physmem_range(i, type, p_start, p_end)			\
-	for (i = 0, __next_physmem_range(&i, type, p_start, p_end);	\
+	for (i = 0, __next_physmem_range((memblock_range_idx_t *)&(i),	\
+					 type, p_start, p_end);		\
 	     i != (u64)ULLONG_MAX;					\
-	     __next_physmem_range(&i, type, p_start, p_end))
+	     __next_physmem_range((memblock_range_idx_t *)&(i),		\
+				  type, p_start, p_end))
 #endif /* CONFIG_HAVE_MEMBLOCK_PHYS_MAP */
 
 /**
@@ -212,10 +227,12 @@ static inline void __next_physmem_range(u64 *idx, struct memblock_type *type,
  */
 #define __for_each_mem_range(i, type_a, type_b, nid, flags,		\
 			   p_start, p_end, p_nid)			\
-	for (i = 0, __next_mem_range(&i, nid, flags, type_a, type_b,	\
+	for (i = 0, __next_mem_range((memblock_range_idx_t *)&(i),	\
+				     nid, flags, type_a, type_b,	\
 				     p_start, p_end, p_nid);		\
 	     i != (u64)ULLONG_MAX;					\
-	     __next_mem_range(&i, nid, flags, type_a, type_b,		\
+	     __next_mem_range((memblock_range_idx_t *)&(i),		\
+			      nid, flags, type_a, type_b,		\
 			      p_start, p_end, p_nid))
 
 /**
@@ -233,10 +250,12 @@ static inline void __next_physmem_range(u64 *idx, struct memblock_type *type,
 #define __for_each_mem_range_rev(i, type_a, type_b, nid, flags,		\
 				 p_start, p_end, p_nid)			\
 	for (i = (u64)ULLONG_MAX,					\
-		     __next_mem_range_rev(&i, nid, flags, type_a, type_b, \
-					  p_start, p_end, p_nid);	\
+		     __next_mem_range_rev(				\
+			(memblock_range_idx_t *)&(i), nid, flags,	\
+			type_a, type_b, p_start, p_end, p_nid);	\
 	     i != (u64)ULLONG_MAX;					\
-	     __next_mem_range_rev(&i, nid, flags, type_a, type_b,	\
+	     __next_mem_range_rev((memblock_range_idx_t *)&(i),		\
+				  nid, flags, type_a, type_b,		\
 				  p_start, p_end, p_nid))
 
 /**
