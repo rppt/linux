@@ -2698,6 +2698,7 @@ void __init mm_core_init_early(void)
 {
 	mm_init_start_ns = sched_clock();
 
+	kho_extend_scratch();
 	hugetlb_cma_reserve();
 	hugetlb_bootmem_alloc();
 

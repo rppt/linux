@@ -1,0 +1,35 @@
+TAP version 13
+1..1
+make: Entering directory '/home/mike/git/wrk/kho-timing'
+make[1]: Entering directory '/tmp/.kho'
+#
+# configuration written to .config
+#
+make[1]: Leaving directory '/tmp/.kho'
+make: Leaving directory '/home/mike/git/wrk/kho-timing'
+make: Entering directory '/home/mike/git/wrk/kho-timing'
+make[1]: Entering directory '/tmp/.kho'
+  SYNC    include/config/auto.conf
+  DESCEND objtool
+  INSTALL libsubcmd_headers
+Kernel: arch/x86/boot/bzImage is ready  (#1)
+make[1]: Leaving directory '/tmp/.kho'
+make: Leaving directory '/home/mike/git/wrk/kho-timing'
+make: Entering directory '/home/mike/git/wrk/kho-timing'
+make[1]: Entering directory '/tmp/.kho'
+  INSTALL /tmp/kho-test.R9UUFn8G/usr/include
+make[1]: Leaving directory '/tmp/.kho'
+make: Leaving directory '/home/mike/git/wrk/kho-timing'
+=== KHO Timing Results ===
+KHO_TIMING: memblock_reserve accumulated: 7036 ns, 104 calls
+KHO_TIMING: mm_init total: 79372299 ns
+KHO_TIMING: deferred_init_memmap: 20380495 ns
+KHO_TIMING: __next_mem_range accumulated: 10042 ns, 250 calls
+KHO: KHO_TIMING: radix tree walk: 19370 ns
+KHO_TIMING: memblock_reserve accumulated: 9648 ns, 119 calls
+KHO_TIMING: mm_init total: 72104817 ns
+KHO_TIMING: deferred_init_memmap: 23596230 ns
+KHO_TIMING: __next_mem_range accumulated: 15384 ns, 640 calls
+=========================
+ok 1 KHO succeeded
+# Totals: pass:1 fail:0 xfail:0 xpass:0 skip:0 error:0

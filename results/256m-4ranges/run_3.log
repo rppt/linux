@@ -1,0 +1,34 @@
+TAP version 13
+1..1
+make: Entering directory '/home/mike/git/wrk/kho-timing'
+make[1]: Entering directory '/tmp/kho-build'
+#
+# configuration written to .config
+#
+make[1]: Leaving directory '/tmp/kho-build'
+make: Leaving directory '/home/mike/git/wrk/kho-timing'
+make: Entering directory '/home/mike/git/wrk/kho-timing'
+make[1]: Entering directory '/tmp/kho-build'
+  SYNC    include/config/auto.conf
+  DESCEND objtool
+  INSTALL libsubcmd_headers
+Kernel: arch/x86/boot/bzImage is ready  (#2)
+make[1]: Leaving directory '/tmp/kho-build'
+make: Leaving directory '/home/mike/git/wrk/kho-timing'
+make: Entering directory '/home/mike/git/wrk/kho-timing'
+make[1]: Entering directory '/tmp/kho-build'
+  INSTALL /tmp/kho-test.CbuCxe2j/usr/include
+make[1]: Leaving directory '/tmp/kho-build'
+make: Leaving directory '/home/mike/git/wrk/kho-timing'
+=== KHO Timing Results ===
+KHO_TIMING: memblock_reserve accumulated: 6530 ns, 105 calls
+KHO_TIMING: mm_core_init complete at 85836134 ns
+KHO_TIMING: deferred struct page init complete at 838514650 ns
+KHO: KHO_TIMING: radix tree walk + reserve: 3771503376 ns
+KHO: KHO_TIMING: memblock reserved regions: 36 -> 65577
+KHO_TIMING: memblock_reserve accumulated: 2535553907 ns, 65771 calls
+KHO_TIMING: mm_core_init complete at 3855509676 ns
+KHO_TIMING: deferred struct page init complete at 4614618726 ns
+=========================
+ok 1 KHO succeeded
+# Totals: pass:1 fail:0 xfail:0 xpass:0 skip:0 error:0

@@ -1,0 +1,93 @@
+KHO Timing Performance Evaluation Results (1G, 2 ranges)
+=========================================================
+
+Test Configuration
+------------------
+  VM:              QEMU/KVM, 32GB RAM, 8 vCPUs
+  Kernel:          7.1.0-rc1 with KHO timing instrumentation
+  Test pattern:    2 ranges x 1GB, preserve every 2nd page (order-0)
+  Preserved pages: ~262,144 (1GB of scattered order-0 pages)
+  Deferred init:   CONFIG_DEFERRED_STRUCT_PAGE_INIT=y
+  Iterations:      10
+
+Table 1: First Boot (Baseline)
+-------------------------------
+   Run |  memblock_rsrv |  calls |   mm_core_init |  deferred_init
+       |           (ms) |        |           (ms) |           (ms)
+  -----+----------------+--------+----------------+---------------
+     1 |         0.0060 |    103 |          86.15 |         831.37
+     2 |         0.0055 |    103 |          85.81 |         830.56
+     3 |         0.0060 |    103 |          86.66 |         832.35
+     4 |         0.0066 |     94 |          84.93 |         829.42
+     5 |         0.0070 |    102 |          86.70 |         836.01
+     6 |         0.0058 |    103 |          87.21 |         833.27
+     7 |         0.0068 |     94 |          85.74 |         830.76
+     8 |         0.0060 |    105 |          85.71 |         831.67
+     9 |         0.0062 |    104 |          89.75 |         835.55
+    10 |         0.0061 |    105 |          86.15 |         834.13
+
+Table 2: Second Boot (KHO Restore)
+------------------------------------
+   Run |  radix+reserve |     mb_reserve |   calls |      regions |   mm_core_init |  deferred_init
+       |           (ms) |           (ms) |         |     bef->aft |           (ms) |           (ms)
+  -----+----------------+----------------+---------+--------------+----------------+---------------
+     1 |       58365.97 |       39383.53 |  262765 |   36->262185 |       58441.58 |       59222.91
+     2 |       58908.37 |       39893.78 |  262765 |   36->262185 |       58984.34 |       59766.28
+     3 |       57768.10 |       39159.43 |  262765 |   35->262185 |       57855.02 |       58638.54
+     4 |       57709.88 |       39126.54 |  262765 |   36->262185 |       57785.23 |       58569.88
+     5 |       58051.91 |       39098.08 |  262764 |   36->262185 |       58140.96 |       58926.36
+     6 |       57785.27 |       39104.93 |  262765 |   36->262186 |       57861.07 |       58641.15
+     7 |       58289.60 |       39405.94 |  262765 |   36->262185 |       58365.07 |       59147.91
+     8 |       58076.69 |       39186.88 |  262765 |   36->262185 |       58165.50 |       58949.83
+     9 |       57986.16 |       39238.19 |  262765 |   36->262185 |       58070.61 |       58851.84
+    10 |       58904.84 |       40082.00 |  262765 |   36->262185 |       58980.67 |       59763.83
+
+Table 3: Averages and Standard Deviations
+------------------------------------------
+
+  First boot (baseline):
+                       Metric |    Mean (ms) |   Stdev (ms)
+    --------------------------+--------------+-------------
+             memblock_reserve |         0.01 |         0.00
+                 mm_core_init |        86.48 |         1.31
+                deferred_init |       832.51 |         2.19
+
+  Second boot (KHO restore):
+                       Metric |    Mean (ms) |   Stdev (ms)
+    --------------------------+--------------+-------------
+           radix_walk+reserve |     58184.68 |       436.33
+             memblock_reserve |     39367.93 |       346.64
+                 mm_core_init |     58265.00 |       434.01
+                deferred_init |     59047.85 |       433.80
+
+  KHO overhead (second boot - first boot):
+                       Metric |   Delta (ms) |   Stdev (ms)
+    --------------------------+--------------+-------------
+                 mm_core_init |    +58178.52 |       434.29
+                deferred_init |    +58215.34 |       433.88
+
+Breakdown of KHO Overhead
+--------------------------
+  Radix tree walk + reserve:         58184.68 ms
+    of which memblock_reserve:       39367.93 ms  (67.7%)
+  mm_core_init total overhead:      +58178.52 ms
+  Full boot overhead:               +58215.34 ms
+  Reserved region growth:        ~35 -> ~262185  (+262149)
+
+Comparison with 256M Test (65K pages)
+--------------------------------------
+  (Previous results: 4 ranges x 256MB = 65,536 preserved pages)
+                     Metric |    65K pages |   262K pages |  Ratio
+  --------------------------+--------------+--------------+-------
+         radix_walk+reserve |    3655.04ms |   58184.68ms |  15.9x
+           memblock_reserve |    2495.94ms |   39367.93ms |  15.8x
+      mm_core_init overhead |    3643.60ms |   58178.52ms |  16.0x
+        total boot overhead |    3648.63ms |   58215.34ms |  16.0x
+
+Notes
+-----
+  - All times measured with sched_clock() (TSC-based on x86/KVM)
+  - 4x more pages → ~16x more time confirms O(n²) memblock_reserve behavior
+  - memblock_reserve accounts for ~67% of the radix walk time
+  - The quadratic scaling is due to linear scan of the sorted region array
+    on each insertion (~262K insertions × ~262K region scans)

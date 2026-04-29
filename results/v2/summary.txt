@@ -1,0 +1,166 @@
+==============================================================================
+KHO Timing Performance Measurements
+==============================================================================
+
+Test Configuration:
+  VM: 32 GB RAM, 8 vCPUs
+  test_kho pattern: 2 ranges × 1 GB, alternating page preservation
+  Preserved pages per range: ~131,072 (order-0, every other page)
+  Total preserved pages: ~262,144
+  Iterations per scenario: 10
+
+Scenarios:
+  pre-baseline: Default test_kho (preserves ~2 order-8 pages)
+  baseline:     Worst-case test_kho (262K order-0 pages), single-pass KHO restore
+  under-test:   Same worst-case pattern, two-pass KHO restore
+                (pass 1: memblock_reserve only, pass 2: struct page init)
+
+------------------------------------------------------------------------------
+Scenario: pre-baseline
+------------------------------------------------------------------------------
+
+Boot 1 (first boot, preparing KHO data):
+
+Run                 mm_init  deferred_init   memblock_rsv   next_mem_rng
+------------------------------------------------------------------------
+Run 1               79.5 ms        20.2 ms         7.6 µs         8.6 µs
+Run 10              81.4 ms        20.0 ms         6.3 µs         7.4 µs
+Run 2               79.1 ms        21.8 ms         6.4 µs         8.5 µs
+Run 3               79.4 ms        20.4 ms         7.0 µs        10.0 µs
+Run 4               91.9 ms        20.2 ms         5.8 µs        38.0 µs
+Run 5               85.6 ms        20.2 ms         6.0 µs         6.2 µs
+Run 6               81.3 ms        20.2 ms         6.2 µs         8.7 µs
+Run 7               78.4 ms        21.8 ms         5.9 µs        10.6 µs
+Run 8               80.7 ms        20.2 ms         6.2 µs         7.8 µs
+Run 9               78.6 ms        20.8 ms         6.1 µs         9.3 µs
+------------------------------------------------------------------------
+Average             81.6 ms        20.6 ms         6.3 µs        11.5 µs
+
+Boot 2 (kexec'd boot, KHO restore):
+
+Run              radix_walk        mm_init  deferred_init   memblock_rsv   next_mem_rng
+---------------------------------------------------------------------------------------
+Run 1               21.5 µs        84.1 ms        27.9 ms         7.2 µs        17.6 µs
+Run 10              20.7 µs        72.1 ms        23.7 ms         7.9 µs        16.0 µs
+Run 2               20.2 µs        79.2 ms        25.6 ms         7.7 µs        19.4 µs
+Run 3               19.4 µs        72.1 ms        23.6 ms         9.6 µs        15.4 µs
+Run 4               19.4 µs        71.2 ms        24.0 ms         7.1 µs        17.3 µs
+Run 5               15.2 µs        70.1 ms        25.3 ms         6.5 µs        15.7 µs
+Run 6               17.4 µs        70.6 ms        23.7 ms         7.6 µs        15.5 µs
+Run 7               20.0 µs        71.0 ms        23.9 ms         8.1 µs        18.3 µs
+Run 8               18.2 µs        70.6 ms        24.2 ms         6.1 µs        14.2 µs
+Run 9               20.7 µs        80.7 ms        24.6 ms         7.5 µs        21.1 µs
+---------------------------------------------------------------------------------------
+Average             19.3 µs        74.2 ms        24.6 ms         7.5 µs        17.0 µs
+
+------------------------------------------------------------------------------
+Scenario: baseline
+------------------------------------------------------------------------------
+
+Boot 1 (first boot, preparing KHO data):
+
+Run                 mm_init  deferred_init   memblock_rsv   next_mem_rng
+------------------------------------------------------------------------
+Run 1               83.3 ms        19.8 ms        10.1 µs         7.1 µs
+Run 10              81.0 ms        18.8 ms         6.3 µs         6.4 µs
+Run 2               82.7 ms        19.2 ms         9.2 µs         8.5 µs
+Run 3               82.0 ms        18.9 ms         6.3 µs         8.3 µs
+Run 4               81.4 ms        18.3 ms         6.3 µs         7.7 µs
+Run 5               92.3 ms        19.7 ms         8.8 µs         8.1 µs
+Run 6               81.4 ms        18.3 ms         6.5 µs         7.8 µs
+Run 7               82.7 ms        18.7 ms         6.1 µs         7.8 µs
+Run 8               93.1 ms        19.8 ms         6.1 µs         8.2 µs
+Run 9               81.4 ms        19.0 ms         5.8 µs         6.6 µs
+------------------------------------------------------------------------
+Average             84.1 ms        19.0 ms         7.2 µs         7.6 µs
+
+Boot 2 (kexec'd boot, KHO restore):
+
+Run              radix_walk        mm_init  deferred_init   memblock_rsv   next_mem_rng
+---------------------------------------------------------------------------------------
+Run 1               55.45 s        55.54 s        79.9 ms        37.13 s       285.3 ms
+Run 10              79.54 s        79.63 s        66.3 ms        53.01 s        79.2 ms
+Run 2               57.52 s        57.61 s        67.7 ms        38.63 s        74.6 ms
+Run 3               56.36 s        56.44 s        70.3 ms        37.31 s        99.5 ms
+Run 4               55.48 s        55.57 s        56.2 ms        37.16 s        45.0 ms
+Run 5               55.99 s        56.07 s        66.9 ms        37.06 s        92.9 ms
+Run 6               56.20 s        56.28 s        71.9 ms        37.27 s       212.0 ms
+Run 7               56.42 s        56.52 s        76.0 ms        37.36 s       285.8 ms
+Run 8               55.87 s        55.94 s        73.7 ms        36.96 s       221.4 ms
+Run 9               55.28 s        55.36 s        70.1 ms        37.07 s        93.8 ms
+---------------------------------------------------------------------------------------
+Average             58.41 s        58.50 s        69.9 ms        38.90 s       148.9 ms
+
+------------------------------------------------------------------------------
+Scenario: under-test
+------------------------------------------------------------------------------
+
+Boot 1 (first boot, preparing KHO data):
+
+Run                 mm_init  deferred_init   memblock_rsv   next_mem_rng
+------------------------------------------------------------------------
+Run 1               86.3 ms        18.6 ms         4.0 µs        10.0 µs
+Run 10              81.2 ms        18.3 ms         3.5 µs         7.1 µs
+Run 2               82.4 ms        18.2 ms         3.7 µs         7.0 µs
+Run 3               82.4 ms        19.9 ms         4.7 µs         8.4 µs
+Run 4               82.1 ms        21.0 ms         4.2 µs         9.0 µs
+Run 5               83.0 ms        21.7 ms         3.9 µs         9.9 µs
+Run 6               83.3 ms        18.4 ms         4.2 µs         7.1 µs
+Run 7               94.8 ms        18.6 ms         4.0 µs        11.6 µs
+Run 8               82.2 ms        18.4 ms         4.2 µs         7.7 µs
+Run 9               82.3 ms        19.4 ms         3.7 µs         9.7 µs
+------------------------------------------------------------------------
+Average             84.0 ms        19.2 ms         4.0 µs         8.7 µs
+
+Boot 2 (kexec'd boot, KHO restore):
+
+Run             mb_rsv_pass   pg_info_pass        mm_init  deferred_init   memblock_rsv   next_mem_rng
+------------------------------------------------------------------------------------------------------
+Run 1               55.76 s         3.8 ms        55.86 s        72.1 ms        37.08 s       257.9 ms
+Run 10              79.81 s         3.8 ms        79.93 s        75.9 ms        53.26 s       279.7 ms
+Run 2               55.84 s         3.6 ms        55.94 s        69.2 ms        37.15 s       104.4 ms
+Run 3               79.73 s         3.9 ms        79.84 s        76.6 ms        53.18 s       240.2 ms
+Run 4               55.73 s         3.8 ms        55.84 s        75.6 ms        37.07 s       204.5 ms
+Run 5               56.09 s         3.7 ms        56.20 s        74.7 ms        37.31 s       275.5 ms
+Run 6               55.48 s         3.9 ms        55.58 s        73.5 ms        36.91 s       272.9 ms
+Run 7               55.80 s         3.7 ms        55.90 s        68.2 ms        37.13 s       210.8 ms
+Run 8               56.04 s         3.8 ms        56.14 s        56.2 ms        37.31 s        44.4 ms
+Run 9               55.93 s         4.0 ms        56.04 s        73.9 ms        37.18 s       224.5 ms
+------------------------------------------------------------------------------------------------------
+Average             60.62 s         3.8 ms        60.73 s        71.6 ms        40.36 s       211.5 ms
+
+==============================================================================
+Cross-Scenario Comparison (Boot 2 Averages)
+==============================================================================
+
+Metric                             pre-baseline         baseline       under-test
+---------------------------------------------------------------------------------
+KHO restore (total)                     19.3 µs          58.41 s          60.62 s
+  memblock reserve pass                     n/a              n/a          60.62 s
+  page info pass                            n/a              n/a           3.8 ms
+mm_init total                           74.2 ms          58.50 s          60.73 s
+deferred_init_memmap                    24.6 ms          69.9 ms          71.6 ms
+memblock_reserve accum.                  7.5 µs          38.90 s          40.36 s
+__next_mem_range accum.                 17.0 µs         148.9 ms         211.5 ms
+
+Key Observations:
+
+1. Impact of worst-case KHO pattern (baseline vs pre-baseline):
+   - mm_init total: 74.2 ms → 58.50 s (789x increase)
+   - memblock_reserve accumulated: 7.5 µs → 38.90 s (5,165,518x increase)
+   - __next_mem_range accumulated: 17.0 µs → 148.9 ms (8,741x increase)
+   - deferred_init_memmap: 24.6 ms → 69.9 ms (2.8x increase)
+
+2. Effect of splitting kho_mem_retrieve into two passes (under-test vs baseline):
+   - mm_init total: 58.50 s → 60.73 s (+3.8%, within noise)
+   - memblock_reserve accumulated: 38.90 s → 40.36 s (+3.7%, within noise)
+   - __next_mem_range accumulated: 148.9 ms → 211.5 ms (+42%, high variance)
+   - deferred_init_memmap: 69.9 ms → 71.6 ms (+2.4%, within noise)
+   - page info pass: 3.8 ms (trivially fast)
+
+3. Splitting has NO measurable effect on total time because memblock_reserve's
+   O(n²) behavior dominates both approaches. The structural change only moves
+   when page info is set — the expensive memblock_reserve calls happen either way.
+
+4. The bottleneck is memblock_reserve's O(n²) insertion into the sorted
+   memblock.reserved array (38-40s of 58-60s total mm_init time).
