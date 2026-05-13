@@ -109,9 +109,13 @@ function run_qemu() {
 	local kernel=$3
 	local serial="$tmp_dir/qemu.serial"
 
-	cmdline="$cmdline kho=on panic=-1"
+	cmdline="$cmdline kho=on panic=-1 kho_test_mem=1G"
 
-	$qemu_cmd -m 1G -smp 2 -no-reboot -nographic -nodefaults \
+	$qemu_cmd -m 32G -smp 8 -no-reboot -nographic -nodefaults \
+		  -object memory-backend-ram,size=16G,id=m0 \
+		  -object memory-backend-ram,size=16G,id=m1 \
+		  -numa node,memdev=m0,cpus=0-3 \
+		  -numa node,memdev=m1,cpus=4-7 \
 		  -accel kvm -accel hvf -accel tcg  \
 		  -serial file:"$serial" \
 		  -append "$cmdline" \
@@ -119,6 +123,11 @@ function run_qemu() {
 		  -initrd "$initrd"
 
 	grep "KHO restore succeeded" "$serial" &> /dev/null || fail "KHO failed"
+
+	# Extract and display timing information from the kexec'd kernel log
+	echo "=== KHO Timing Results ==="
+	grep "KHO_TIMING" "$serial" || true
+	echo "========================="
 }
 
 function target_to_arch() {

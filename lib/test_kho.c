@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Test module for KHO
+ * Test module for KHO - worst case performance evaluation
  * Copyright (c) 2025 Microsoft Corporation.
  *
  * Authors:
@@ -15,6 +15,7 @@
 #include <linux/slab.h>
 #include <linux/kexec.h>
 #include <linux/libfdt.h>
+#include <linux/memblock.h>
 #include <linux/module.h>
 #include <linux/printk.h>
 #include <linux/vmalloc.h>
@@ -27,8 +28,28 @@
 #define KHO_TEST_FDT	"kho_test"
 #define KHO_TEST_COMPAT "kho-test-v1"
 
-static long max_mem = (PAGE_SIZE << MAX_PAGE_ORDER) * 2;
-module_param(max_mem, long, 0644);
+/* Number of large contiguous ranges to allocate from memblock */
+#define KHO_TEST_NR_RANGES	4
+
+/*
+ * Amount of memory to allocate for worst-case test (per range).
+ * Configurable via kho_test_mem= kernel parameter.
+ * Default: 1GB per range (4GB total).
+ */
+static unsigned long kho_test_range_size __initdata = SZ_1G;
+
+static int __init kho_test_mem_setup(char *str)
+{
+	kho_test_range_size = memparse(str, NULL);
+	return 1;
+}
+__setup("kho_test_mem=", kho_test_mem_setup);
+
+struct kho_test_range {
+	phys_addr_t base;
+	unsigned long size;
+	unsigned long nr_preserved; /* number of preserved (even) pages */
+};
 
 struct kho_test_state {
 	unsigned int nr_folios;
@@ -38,6 +59,11 @@ struct kho_test_state {
 	int nr_folios_preserved;
 	struct folio *fdt;
 	__wsum csum;
+
+	/* Early init ranges for worst-case pattern */
+	struct kho_test_range ranges[KHO_TEST_NR_RANGES];
+	unsigned int nr_ranges;
+	bool early_init_done;
 };
 
 static struct kho_test_state kho_test_state;
@@ -159,58 +185,58 @@ err_free_fdt:
 	return err;
 }
 
+/*
+ * Worst-case data generation using pages from early memblock allocation.
+ * Every second page from pre-allocated ranges is preserved, creating
+ * maximum fragmentation in the KHO radix tree.
+ */
 static int kho_test_generate_data(struct kho_test_state *state)
 {
-	size_t alloc_size = 0;
 	__wsum csum = 0;
+	unsigned int r;
 
-	while (alloc_size < max_mem) {
-		int order = get_random_u32() % NR_PAGE_ORDERS;
-		struct folio *folio;
-		unsigned int size;
-		void *addr;
+	if (!state->early_init_done) {
+		pr_err("early init was not done, cannot generate data\n");
+		return -EINVAL;
+	}
 
-		/*
-		 * Since get_order() rounds up, make sure that actual
-		 * allocation is smaller so that we won't exceed max_mem
-		 */
-		if (alloc_size + (PAGE_SIZE << order) > max_mem) {
-			order = get_order(max_mem - alloc_size);
-			if (order)
-				order--;
+	for (r = 0; r < state->nr_ranges; r++) {
+		struct kho_test_range *range = &state->ranges[r];
+		unsigned long pfn = PHYS_PFN(range->base);
+		unsigned long nr_pages = range->size >> PAGE_SHIFT;
+		unsigned long p;
+
+		for (p = 0; p < nr_pages; p += 2) {
+			struct page *page = pfn_to_page(pfn + p);
+			struct folio *folio = page_folio(page);
+			void *addr = page_address(page);
+
+			state->folios[state->nr_folios++] = folio;
+			memset(addr, (pfn + p) & 0xff, PAGE_SIZE);
+			csum = csum_partial(addr, PAGE_SIZE, csum);
 		}
-		size = PAGE_SIZE << order;
-
-		folio = folio_alloc(GFP_KERNEL | __GFP_NORETRY, order);
-		if (!folio)
-			goto err_free_folios;
-
-		state->folios[state->nr_folios++] = folio;
-		addr = folio_address(folio);
-		get_random_bytes(addr, size);
-		csum = csum_partial(addr, size, csum);
-		alloc_size += size;
 	}
 
 	state->csum = csum;
 	return 0;
-
-err_free_folios:
-	for (int i = 0; i < state->nr_folios; i++)
-		folio_put(state->folios[i]);
-	state->nr_folios = 0;
-	return -ENOMEM;
 }
 
 static int kho_test_save(void)
 {
 	struct kho_test_state *state = &kho_test_state;
+	unsigned long max_nr = 0;
 	struct folio **folios;
-	unsigned long max_nr;
+	unsigned int r;
 	int err;
 
-	max_mem = PAGE_ALIGN(max_mem);
-	max_nr = max_mem >> PAGE_SHIFT;
+	/* Count total preserved pages across all ranges */
+	for (r = 0; r < state->nr_ranges; r++)
+		max_nr += state->ranges[r].nr_preserved;
+
+	if (!max_nr) {
+		pr_err("no pages to preserve\n");
+		return -EINVAL;
+	}
 
 	folios = kvmalloc_objs(*state->folios, max_nr);
 	if (!folios)
@@ -220,6 +246,9 @@ static int kho_test_save(void)
 	err = kho_test_generate_data(state);
 	if (err)
 		goto err_free_folios;
+
+	pr_info("preserving %u pages from %u ranges\n",
+		state->nr_folios, state->nr_ranges);
 
 	err = kho_test_preserve(state);
 	if (err)
@@ -311,6 +340,63 @@ static int kho_test_restore(phys_addr_t fdt_phys)
 	return 0;
 }
 
+/*
+ * kho_test_early_init - allocate worst-case memory layout from memblock.
+ *
+ * Called from mm_core_init() on the first (non-KHO) boot to allocate
+ * large contiguous ranges and free every other page, creating maximum
+ * fragmentation for the KHO radix tree on the subsequent kexec'd boot.
+ */
+void __init kho_test_early_init(void)
+{
+	struct kho_test_state *state = &kho_test_state;
+	unsigned int r;
+
+	/* Only run on first boot (preparing for kexec), not on KHO boot */
+	if (is_kho_boot())
+		return;
+
+	if (!kho_is_enabled())
+		return;
+
+	pr_info("early init: allocating %u ranges of %lu bytes\n",
+		KHO_TEST_NR_RANGES, kho_test_range_size);
+
+	for (r = 0; r < KHO_TEST_NR_RANGES; r++) {
+		struct kho_test_range *range = &state->ranges[r];
+		unsigned long nr_pages, p;
+		phys_addr_t base;
+
+		base = memblock_phys_alloc(kho_test_range_size, PAGE_SIZE);
+		if (!base) {
+			pr_warn("early init: failed to allocate range %u\n", r);
+			break;
+		}
+
+		range->base = base;
+		range->size = kho_test_range_size;
+		nr_pages = kho_test_range_size >> PAGE_SHIFT;
+
+		/* Free every odd page back to memblock */
+		for (p = 1; p < nr_pages; p += 2)
+			memblock_free(base + p * PAGE_SIZE, PAGE_SIZE);
+
+		range->nr_preserved = (nr_pages + 1) / 2;
+		state->nr_ranges++;
+	}
+
+	if (state->nr_ranges) {
+		unsigned long total_preserved = 0;
+
+		for (r = 0; r < state->nr_ranges; r++)
+			total_preserved += state->ranges[r].nr_preserved;
+
+		state->early_init_done = true;
+		pr_info("early init: %u ranges, %lu pages to preserve\n",
+			state->nr_ranges, total_preserved);
+	}
+}
+
 static int __init kho_test_init(void)
 {
 	phys_addr_t fdt_phys;
@@ -335,28 +421,37 @@ static int __init kho_test_init(void)
 		return err;
 	}
 
+	if (!kho_test_state.early_init_done) {
+		pr_info("no early init data, skipping save\n");
+		return 0;
+	}
+
 	return kho_test_save();
 }
 module_init(kho_test_init);
 
 static void kho_test_cleanup(void)
 {
-	/* unpreserve and free the data stored in folios */
-	kho_test_unpreserve_data(&kho_test_state);
-	for (int i = 0; i < kho_test_state.nr_folios; i++)
-		folio_put(kho_test_state.folios[i]);
+	struct kho_test_state *state = &kho_test_state;
 
-	kvfree(kho_test_state.folios);
+	/* unpreserve and free the data stored in folios */
+	kho_test_unpreserve_data(state);
+	for (int i = 0; i < state->nr_folios; i++)
+		folio_put(state->folios[i]);
+
+	kvfree(state->folios);
 
 	/* Unpreserve and release the FDT folio */
-	kho_unpreserve_folio(kho_test_state.fdt);
-	folio_put(kho_test_state.fdt);
+	kho_unpreserve_folio(state->fdt);
+	folio_put(state->fdt);
 }
 
 static void __exit kho_test_exit(void)
 {
-	kho_remove_subtree(folio_address(kho_test_state.fdt));
-	kho_test_cleanup();
+	if (kho_test_state.fdt) {
+		kho_remove_subtree(folio_address(kho_test_state.fdt));
+		kho_test_cleanup();
+	}
 }
 module_exit(kho_test_exit);
 

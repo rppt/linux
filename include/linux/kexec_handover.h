@@ -40,6 +40,13 @@ void kho_memory_init(void);
 
 void kho_populate(phys_addr_t fdt_phys, u64 fdt_len, phys_addr_t scratch_phys,
 		  u64 scratch_len);
+
+#ifdef CONFIG_TEST_KEXEC_HANDOVER
+void kho_test_early_init(void);
+#else
+static inline void kho_test_early_init(void) { }
+#endif
+
 #else
 static inline bool kho_is_enabled(void)
 {

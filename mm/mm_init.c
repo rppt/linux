@@ -32,6 +32,7 @@
 #include <linux/vmstat.h>
 #include <linux/kexec_handover.h>
 #include <linux/hugetlb.h>
+#include <linux/sched/clock.h>
 #include "internal.h"
 #include "slab.h"
 #include "shuffle.h"
@@ -2321,6 +2322,9 @@ void __init page_alloc_init_late(void)
 	 */
 	static_branch_disable(&deferred_pages);
 
+	pr_info("KHO_TIMING: deferred struct page init complete at %llu ns\n",
+		sched_clock());
+
 	/* Reinit limits that are based on free pages after the kernel is up */
 	files_maxfiles_init();
 #endif
@@ -2723,6 +2727,13 @@ void __init mm_core_init(void)
 	 * as close as possible to buddy initialization
 	 */
 	kho_memory_init();
+	memblock_print_reserve_stats();
+
+	/*
+	 * KHO test: allocate worst-case memory layout from memblock
+	 * on the first boot (non-KHO boot only).
+	 */
+	kho_test_early_init();
 
 	memblock_free_all();
 	mem_init();
@@ -2747,4 +2758,7 @@ void __init mm_core_init(void)
 	kmsan_init_runtime();
 	mm_cache_init();
 	execmem_init();
+
+	pr_info("KHO_TIMING: mm_core_init complete at %llu ns\n",
+		sched_clock());
 }
