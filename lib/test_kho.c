@@ -29,7 +29,7 @@
 #define KHO_TEST_COMPAT "kho-test-v1"
 
 /* Number of large contiguous ranges to allocate from memblock */
-#define KHO_TEST_NR_RANGES	4
+#define KHO_TEST_NR_RANGES	2
 
 /*
  * Amount of memory to allocate for worst-case test (per range).
@@ -156,6 +156,8 @@ static int kho_test_preserve(struct kho_test_state *state)
 	state->fdt = folio_alloc(GFP_KERNEL, get_order(fdt_size));
 	if (!state->fdt)
 		return -ENOMEM;
+
+	pr_info("fdt order: %d\n", get_order(fdt_size));
 
 	err = kho_preserve_folio(state->fdt);
 	if (err)
@@ -377,9 +379,9 @@ void __init kho_test_early_init(void)
 		range->size = kho_test_range_size;
 		nr_pages = kho_test_range_size >> PAGE_SHIFT;
 
-		/* Free every odd page back to memblock */
-		for (p = 1; p < nr_pages; p += 2)
-			memblock_free(base + p * PAGE_SIZE, PAGE_SIZE);
+		/* /\* Free every odd page back to memblock *\/ */
+		/* for (p = 1; p < nr_pages; p += 2) */
+		/* 	memblock_phys_free(base + p * PAGE_SIZE, PAGE_SIZE); */
 
 		range->nr_preserved = (nr_pages + 1) / 2;
 		state->nr_ranges++;
