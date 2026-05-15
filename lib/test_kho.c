@@ -366,7 +366,7 @@ void __init kho_test_early_init(void)
 
 	for (r = 0; r < KHO_TEST_NR_RANGES; r++) {
 		struct kho_test_range *range = &state->ranges[r];
-		unsigned long nr_pages, p;
+		unsigned long nr_pages;
 		phys_addr_t base;
 
 		base = memblock_phys_alloc(kho_test_range_size, PAGE_SIZE);
