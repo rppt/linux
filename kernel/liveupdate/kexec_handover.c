@@ -25,6 +25,7 @@
 #include <linux/list.h>
 #include <linux/memblock.h>
 #include <linux/page-isolation.h>
+#include <linux/sched/clock.h>
 #include <linux/unaligned.h>
 #include <linux/vmalloc.h>
 
@@ -1379,7 +1380,8 @@ static int __init kho_mem_retrieve(const void *fdt)
 {
 	struct kho_radix_tree tree;
 	const phys_addr_t *mem;
-	int len;
+	u64 start, end;
+	int len, err;
 
 	/* Retrieve the KHO radix tree from passed-in FDT. */
 	mem = fdt_getprop(fdt, 0, KHO_FDT_MEMORY_MAP_PROP_NAME, &len);
@@ -1394,7 +1396,14 @@ static int __init kho_mem_retrieve(const void *fdt)
 
 	tree.root = phys_to_virt(*mem);
 	mutex_init(&tree.lock);
-	return kho_radix_walk_tree(&tree, kho_preserved_memory_reserve);
+
+	start = sched_clock();
+	err = kho_radix_walk_tree(&tree, kho_preserved_memory_reserve);
+	end = sched_clock();
+
+	pr_info("KHO_TIMING: radix tree walk: %llu ns\n", end - start);
+
+	return err;
 }
 
 static __init int kho_out_fdt_setup(void)
