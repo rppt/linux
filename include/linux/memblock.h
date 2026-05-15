@@ -506,6 +506,7 @@ void memblock_dump_all(void);
  */
 void memblock_set_current_limit(phys_addr_t limit);
 void memblock_print_reserve_stats(void);
+void memblock_print_next_range_stats(void);
 
 
 phys_addr_t memblock_get_current_limit(void);

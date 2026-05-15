@@ -124,6 +124,8 @@ static bool kho_scratch_only;
 
 static u64 memblock_reserve_time_ns;
 static unsigned long memblock_reserve_count;
+static u64 next_mem_range_time_ns;
+static unsigned long next_mem_range_count;
 
 static struct memblock_region memblock_memory_init_regions[INIT_MEMBLOCK_MEMORY_REGIONS] __initdata_memblock;
 static struct memblock_region memblock_reserved_init_regions[INIT_MEMBLOCK_RESERVED_REGIONS] __initdata_memblock;
@@ -1035,6 +1037,14 @@ void __init memblock_print_reserve_stats(void)
 	memblock_reserve_count = 0;
 }
 
+void __init memblock_print_next_range_stats(void)
+{
+	pr_info("KHO_TIMING: __next_mem_range accumulated: %llu ns, %lu calls\n",
+		next_mem_range_time_ns, next_mem_range_count);
+	next_mem_range_time_ns = 0;
+	next_mem_range_count = 0;
+}
+
 #ifdef CONFIG_HAVE_MEMBLOCK_PHYS_MAP
 int __init_memblock memblock_physmem_add(phys_addr_t base, phys_addr_t size)
 {
@@ -1291,11 +1301,13 @@ static bool should_skip_region(struct memblock_type *type,
  * As both region arrays are sorted, the function advances the two indices
  * in lockstep and returns each intersection.
  */
+
 void __next_mem_range(u64 *idx, int nid, enum memblock_flags flags,
 		      struct memblock_type *type_a,
 		      struct memblock_type *type_b, phys_addr_t *out_start,
 		      phys_addr_t *out_end, int *out_nid)
 {
+	u64 start_ns = sched_clock();
 	int idx_a = *idx & 0xffffffff;
 	int idx_b = *idx >> 32;
 
@@ -1318,7 +1330,7 @@ void __next_mem_range(u64 *idx, int nid, enum memblock_flags flags,
 				*out_nid = m_nid;
 			idx_a++;
 			*idx = (u32)idx_a | (u64)idx_b << 32;
-			return;
+			goto out;
 		}
 
 		/* scan areas before each reservation */
@@ -1356,13 +1368,16 @@ void __next_mem_range(u64 *idx, int nid, enum memblock_flags flags,
 				else
 					idx_b++;
 				*idx = (u32)idx_a | (u64)idx_b << 32;
-				return;
+				goto out;
 			}
 		}
 	}
 
 	/* signal end of iteration */
 	*idx = ULLONG_MAX;
+out:
+	next_mem_range_time_ns += sched_clock() - start_ns;
+	next_mem_range_count++;
 }
 
 /**
