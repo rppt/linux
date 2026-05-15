@@ -2306,6 +2306,7 @@ void __init page_alloc_init_late(void)
 	int nid;
 
 #ifdef CONFIG_DEFERRED_STRUCT_PAGE_INIT
+	u64 deferred_start = sched_clock();
 
 	/* There will be num_node_state(N_MEMORY) threads */
 	atomic_set(&pgdat_init_n_undone, num_node_state(N_MEMORY));
@@ -2316,6 +2317,8 @@ void __init page_alloc_init_late(void)
 	/* Block until all are initialised */
 	wait_for_completion(&pgdat_init_all_done_comp);
 
+	pr_info("KHO_TIMING: deferred_init_memmap: %llu ns\n",
+		sched_clock() - deferred_start);
 	memblock_print_next_range_stats();
 
 	/*
