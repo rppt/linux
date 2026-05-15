@@ -873,6 +873,103 @@ err_disable_kho:
 	kho_enable = false;
 }
 
+#define KHO_BLOCK_SHIFT 30 /* 1 GiB */
+
+static int __init kho_block_walk_key(unsigned long key, void *data)
+{
+	struct kho_radix_tree *digest = data;
+	phys_addr_t start, end;
+	unsigned int order;
+	int err;
+
+	start = kho_decode_radix_key(key, &order);
+	end = start + (1UL << (order + PAGE_SHIFT));
+
+	while (start < end) {
+		err = kho_radix_add_key(digest, start >> KHO_BLOCK_SHIFT);
+		if (err)
+			return err;
+		start += (1UL << KHO_BLOCK_SHIFT);
+	}
+
+	return 0;
+}
+
+static int __init kho_block_walk_table(phys_addr_t phys, void *data)
+{
+	struct kho_radix_tree *digest = data;
+
+	return kho_radix_add_key(digest, phys >> KHO_BLOCK_SHIFT);
+}
+
+static int __init kho_block_reserve(unsigned long key, void *data)
+{
+	phys_addr_t start = key << KHO_BLOCK_SHIFT;
+	phys_addr_t size = 1UL << KHO_BLOCK_SHIFT;
+	unsigned int *count = data;
+	int err;
+
+	err = memblock_reserve(start, size);
+	if (err)
+		return err;
+
+	memblock_reserved_mark_noinit(start, size);
+	(*count)++;
+
+	return 0;
+}
+
+/**
+ * kho_reserve_busy_blocks - coarsely reserve 1G blocks with preserved pages
+ *
+ * Walk the KHO radix tree to discover which 1G blocks contain preserved
+ * memory. Reserve those blocks with memblock_reserve() and mark them as
+ * NOINIT to prevent deferred struct page init from clobbering KHO metadata.
+ * Then clear scratch-only mode so that hugetlb and other early allocations
+ * can use the rest of memory.
+ */
+void __init kho_reserve_busy_blocks(void)
+{
+	const struct kho_radix_walk_cb kho_cb = {
+		.key = kho_block_walk_key,
+		.table = kho_block_walk_table,
+	};
+	const struct kho_radix_walk_cb reserve_cb = {
+		.key = kho_block_reserve,
+	};
+	struct kho_radix_tree digest = {};
+	unsigned int count = 0;
+	int err;
+
+	if (!kho_get_fdt())
+		return;
+
+	err = kho_mem_init_tree();
+	if (err)
+		goto out;
+
+	err = kho_radix_init_tree(&digest, NULL);
+	if (err)
+		goto out;
+
+	err = kho_radix_walk_tree(&kho_in.radix_tree, &kho_cb, &digest);
+	if (err)
+		goto destroy;
+
+	err = kho_radix_walk_tree(&digest, &reserve_cb, &count);
+	if (err)
+		goto destroy;
+
+	memblock_clear_kho_scratch_only();
+	pr_info("reserved %u busy 1G blocks for preserved memory\n", count);
+
+destroy:
+	kho_radix_destroy_tree(&digest);
+out:
+	if (err)
+		pr_err("failed to reserve busy blocks: %pe\n", ERR_PTR(err));
+}
+
 /**
  * kho_add_subtree - record the physical address of a sub blob in KHO root tree.
  * @name: name of the sub tree.
