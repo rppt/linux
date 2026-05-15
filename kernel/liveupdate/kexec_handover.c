@@ -609,6 +609,23 @@ static int __init kho_preserved_memory_reserve(unsigned long key, void *data)
 	return 0;
 }
 
+struct kho_in {
+	phys_addr_t fdt_phys;
+	phys_addr_t scratch_phys;
+	char previous_release[__NEW_UTS_LEN + 1];
+	u32 kexec_count;
+	struct kho_debugfs dbg;
+	struct kho_radix_tree radix_tree;
+};
+
+static struct kho_in kho_in = {
+};
+
+static const void *kho_get_fdt(void)
+{
+	return kho_in.fdt_phys ? phys_to_virt(kho_in.fdt_phys) : NULL;
+}
+
 /* Returns physical address of the preserved memory map from FDT */
 static phys_addr_t __init kho_get_mem_map_phys(const void *fdt)
 {
@@ -622,6 +639,21 @@ static phys_addr_t __init kho_get_mem_map_phys(const void *fdt)
 	}
 
 	return get_unaligned((const u64 *)mem_ptr);
+}
+
+static int __init kho_mem_init_tree(void)
+{
+	phys_addr_t mem_map_phys;
+
+	if (kho_in.radix_tree.root)
+		return 0;
+
+	mem_map_phys = kho_get_mem_map_phys(kho_get_fdt());
+	if (!mem_map_phys)
+		return -ENOENT;
+
+	return kho_radix_init_tree(&kho_in.radix_tree,
+				   phys_to_virt(mem_map_phys));
 }
 
 /*
@@ -1385,23 +1417,6 @@ void kho_restore_free(void *mem)
 }
 EXPORT_SYMBOL_GPL(kho_restore_free);
 
-struct kho_in {
-	phys_addr_t fdt_phys;
-	phys_addr_t scratch_phys;
-	char previous_release[__NEW_UTS_LEN + 1];
-	u32 kexec_count;
-	struct kho_debugfs dbg;
-	struct kho_radix_tree radix_tree;
-};
-
-static struct kho_in kho_in = {
-};
-
-static const void *kho_get_fdt(void)
-{
-	return kho_in.fdt_phys ? phys_to_virt(kho_in.fdt_phys) : NULL;
-}
-
 /**
  * is_kho_boot - check if current kernel was booted via KHO-enabled
  * kexec
@@ -1469,17 +1484,15 @@ int kho_retrieve_subtree(const char *name, phys_addr_t *phys, size_t *size)
 }
 EXPORT_SYMBOL_GPL(kho_retrieve_subtree);
 
-static int __init kho_mem_retrieve(const void *fdt)
+static int __init kho_mem_retrieve(void)
 {
 	static const struct kho_radix_walk_cb cb = {
 		.key = kho_preserved_memory_reserve,
 	};
-	phys_addr_t mem_map_phys;
 	u64 start, end;
 	int err;
 
-	mem_map_phys = kho_get_mem_map_phys(fdt);
-	err = kho_radix_init_tree(&kho_in.radix_tree, phys_to_virt(mem_map_phys));
+	err = kho_mem_init_tree();
 	if (err)
 		return err;
 
@@ -1696,7 +1709,7 @@ void __init kho_memory_init(void)
 	if (kho_in.scratch_phys) {
 		kho_scratch = phys_to_virt(kho_in.scratch_phys);
 
-		if (kho_mem_retrieve(kho_get_fdt())) {
+		if (kho_mem_retrieve()) {
 			kho_in.fdt_phys = 0;
 			kho_in.radix_tree.root = NULL;
 		}
