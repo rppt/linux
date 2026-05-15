@@ -2728,6 +2728,7 @@ void __init mm_core_init(void)
 	 * as close as possible to buddy initialization
 	 */
 	kho_memory_init();
+	memblock_print_reserve_stats();
 
 	memblock_free_all();
 	mem_init();

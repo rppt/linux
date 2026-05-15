@@ -505,6 +505,7 @@ void memblock_dump_all(void);
  * @limit: New limit value (physical address)
  */
 void memblock_set_current_limit(phys_addr_t limit);
+void memblock_print_reserve_stats(void);
 
 
 phys_addr_t memblock_get_current_limit(void);

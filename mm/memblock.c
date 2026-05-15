@@ -17,6 +17,7 @@
 #include <linux/seq_file.h>
 #include <linux/memblock.h>
 #include <linux/mutex.h>
+#include <linux/sched/clock.h>
 #include <linux/string_helpers.h>
 
 #ifdef CONFIG_KEXEC_HANDOVER
@@ -120,6 +121,9 @@ static bool kho_scratch_only;
 #else
 #define kho_scratch_only false
 #endif
+
+static u64 memblock_reserve_time_ns;
+static unsigned long memblock_reserve_count;
 
 static struct memblock_region memblock_memory_init_regions[INIT_MEMBLOCK_MEMORY_REGIONS] __initdata_memblock;
 static struct memblock_region memblock_reserved_init_regions[INIT_MEMBLOCK_RESERVED_REGIONS] __initdata_memblock;
@@ -1007,11 +1011,28 @@ int __init_memblock __memblock_reserve(phys_addr_t base, phys_addr_t size,
 				       int nid, enum memblock_flags flags)
 {
 	phys_addr_t end = base + size - 1;
+	u64 start_ns, end_ns;
+	int ret;
 
 	memblock_dbg("%s: [%pa-%pa] nid=%d flags=%x %pS\n", __func__,
 		     &base, &end, nid, flags, (void *)_RET_IP_);
 
-	return memblock_add_range(&memblock.reserved, base, size, nid, flags);
+	start_ns = sched_clock();
+	ret = memblock_add_range(&memblock.reserved, base, size, nid, flags);
+	end_ns = sched_clock();
+
+	memblock_reserve_time_ns += end_ns - start_ns;
+	memblock_reserve_count++;
+
+	return ret;
+}
+
+void __init memblock_print_reserve_stats(void)
+{
+	pr_info("KHO_TIMING: memblock_reserve accumulated: %llu ns, %lu calls\n",
+		memblock_reserve_time_ns, memblock_reserve_count);
+	memblock_reserve_time_ns = 0;
+	memblock_reserve_count = 0;
 }
 
 #ifdef CONFIG_HAVE_MEMBLOCK_PHYS_MAP
