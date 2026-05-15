@@ -2735,6 +2735,8 @@ void __init mm_core_init(void)
 	kho_memory_init();
 	memblock_print_reserve_stats();
 
+	kho_test_early_init();
+
 	memblock_free_all();
 	mem_init();
 	kmem_cache_init();
