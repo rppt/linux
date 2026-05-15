@@ -379,10 +379,6 @@ void __init kho_test_early_init(void)
 		range->size = kho_test_range_size;
 		nr_pages = kho_test_range_size >> PAGE_SHIFT;
 
-		/* /\* Free every odd page back to memblock *\/ */
-		/* for (p = 1; p < nr_pages; p += 2) */
-		/* 	memblock_phys_free(base + p * PAGE_SIZE, PAGE_SIZE); */
-
 		range->nr_preserved = (nr_pages + 1) / 2;
 		state->nr_ranges++;
 	}

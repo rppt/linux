@@ -112,10 +112,6 @@ function run_qemu() {
 	cmdline="$cmdline kho=on panic=-1 kho_test_mem=1G"
 
 	$qemu_cmd -m 32G -smp 8 -no-reboot -nographic -nodefaults \
-		  -object memory-backend-ram,size=16G,id=m0 \
-		  -object memory-backend-ram,size=16G,id=m1 \
-		  -numa node,memdev=m0,cpus=0-3 \
-		  -numa node,memdev=m1,cpus=4-7 \
 		  -accel kvm -accel hvf -accel tcg  \
 		  -serial file:"$serial" \
 		  -append "$cmdline" \
