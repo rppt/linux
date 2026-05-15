@@ -36,7 +36,6 @@ int kho_add_subtree(const char *name, void *blob, size_t size);
 void kho_remove_subtree(void *blob);
 int kho_retrieve_subtree(const char *name, phys_addr_t *phys, size_t *size);
 
-void kho_memory_reserve(void);
 void kho_memory_init(void);
 
 void kho_populate(phys_addr_t fdt_phys, u64 fdt_len, phys_addr_t scratch_phys,
@@ -118,7 +117,6 @@ static inline int kho_retrieve_subtree(const char *name, phys_addr_t *phys,
 	return -EOPNOTSUPP;
 }
 
-static inline void kho_memory_reserve(void) { }
 static inline void kho_memory_init(void) { }
 
 static inline void kho_populate(phys_addr_t fdt_phys, u64 fdt_len,

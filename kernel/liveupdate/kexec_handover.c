@@ -499,27 +499,19 @@ static struct page *__init kho_get_preserved_page(phys_addr_t phys,
 	return pfn_to_page(pfn);
 }
 
-/* Pass 1: reserve memblock regions only */
-static int __init kho_preserved_memory_memblock_reserve(phys_addr_t phys,
-							unsigned int order)
-{
-	u64 sz = 1ULL << (order + PAGE_SHIFT);
-
-	memblock_reserve(phys, sz);
-	memblock_reserved_mark_noinit(phys, sz);
-
-	return 0;
-}
-
-/* Pass 2: init struct pages and set KHO page info */
-static int __init kho_preserved_memory_set_page_info(phys_addr_t phys,
-						     unsigned int order)
+static int __init kho_preserved_memory_reserve(phys_addr_t phys,
+					       unsigned int order)
 {
 	union kho_page_info info;
 	struct page *page;
+	u64 sz;
 
+	sz = 1 << (order + PAGE_SHIFT);
 	page = kho_get_preserved_page(phys, order);
 
+	/* Reserve the memory preserved in KHO in memblock */
+	memblock_reserve(phys, sz);
+	memblock_reserved_mark_noinit(phys, sz);
 	info.magic = KHO_PAGE_MAGIC;
 	info.order = order;
 	page->private = info.page_private;
@@ -1384,12 +1376,14 @@ int kho_retrieve_subtree(const char *name, phys_addr_t *phys, size_t *size)
 }
 EXPORT_SYMBOL_GPL(kho_retrieve_subtree);
 
-static int __init kho_mem_tree_init(struct kho_radix_tree *tree,
-				   const void *fdt)
+static int __init kho_mem_retrieve(const void *fdt)
 {
+	struct kho_radix_tree tree;
 	const phys_addr_t *mem;
-	int len;
+	u64 start, end;
+	int len, err;
 
+	/* Retrieve the KHO radix tree from passed-in FDT. */
 	mem = fdt_getprop(fdt, 0, KHO_FDT_MEMORY_MAP_PROP_NAME, &len);
 
 	if (!mem || len != sizeof(*mem)) {
@@ -1400,49 +1394,14 @@ static int __init kho_mem_tree_init(struct kho_radix_tree *tree,
 	if (!*mem)
 		return -EINVAL;
 
-	tree->root = phys_to_virt(*mem);
-	mutex_init(&tree->lock);
-
-	return 0;
-}
-
-/* Pass 1: reserve memblock regions for all preserved pages */
-static int __init kho_mem_reserve(const void *fdt)
-{
-	struct kho_radix_tree tree;
-	u64 start, end;
-	int err;
-
-	err = kho_mem_tree_init(&tree, fdt);
-	if (err)
-		return err;
+	tree.root = phys_to_virt(*mem);
+	mutex_init(&tree.lock);
 
 	start = sched_clock();
-	err = kho_radix_walk_tree(&tree, kho_preserved_memory_memblock_reserve);
+	err = kho_radix_walk_tree(&tree, kho_preserved_memory_reserve);
 	end = sched_clock();
 
-	pr_info("KHO_TIMING: memblock reserve pass: %llu ns\n",
-		end - start);
-
-	return err;
-}
-
-/* Pass 2: initialize struct pages and set KHO page info */
-static int __init kho_mem_set_pages(const void *fdt)
-{
-	struct kho_radix_tree tree;
-	u64 start, end;
-	int err;
-
-	err = kho_mem_tree_init(&tree, fdt);
-	if (err)
-		return err;
-
-	start = sched_clock();
-	err = kho_radix_walk_tree(&tree, kho_preserved_memory_set_page_info);
-	end = sched_clock();
-
-	pr_info("KHO_TIMING: page info pass: %llu ns\n", end - start);
+	pr_info("KHO_TIMING: radix tree walk: %llu ns\n", end - start);
 
 	return err;
 }
@@ -1646,25 +1605,16 @@ err_free_scratch:
 }
 fs_initcall(kho_init);
 
-void __init kho_memory_reserve(void)
+void __init kho_memory_init(void)
 {
 	if (kho_in.scratch_phys) {
 		kho_scratch = phys_to_virt(kho_in.scratch_phys);
 
-		if (kho_mem_reserve(kho_get_fdt()))
+		if (kho_mem_retrieve(kho_get_fdt()))
 			kho_in.fdt_phys = 0;
-	}
-}
-
-void __init kho_memory_init(void)
-{
-	if (kho_in.scratch_phys && kho_in.fdt_phys) {
-		if (kho_mem_set_pages(kho_get_fdt()))
-			kho_in.fdt_phys = 0;
-	}
-
-	if (!kho_in.scratch_phys)
+	} else {
 		kho_reserve_scratch();
+	}
 }
 
 void __init kho_populate(phys_addr_t fdt_phys, u64 fdt_len,
