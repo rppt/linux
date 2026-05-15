@@ -508,6 +508,14 @@ static struct page *kho_restore_page(phys_addr_t phys, bool is_folio)
 	/* Clear private to make sure later restores on this page error out. */
 	page->private = 0;
 
+	/*
+	 * Pages in coarse-reserved blocks were initialized by
+	 * kho_init_busy_block_pages() which sets PageReserved.
+	 * Clear it before handing pages to consumers.
+	 */
+	for (unsigned long i = 0; i < nr_pages; i++)
+		__ClearPageReserved(page + i);
+
 	if (is_folio)
 		kho_init_folio(page, info.order);
 	else
@@ -609,6 +617,29 @@ static int __init kho_preserved_memory_reserve(unsigned long key, void *data)
 	return 0;
 }
 
+/*
+ * When coarse reservation was done in kho_reserve_busy_blocks(), busy
+ * 1G blocks are already reserved.  Struct pages for ALL pages in busy
+ * blocks must be initialized by kho_init_busy_block_pages() before this
+ * callback runs.  Only per-page KHO metadata setup is needed here.
+ */
+static int __init kho_preserved_page_setup(unsigned long key, void *data)
+{
+	union kho_page_info info;
+	struct page *page;
+	unsigned int order;
+	phys_addr_t phys;
+
+	phys = kho_decode_radix_key(key, &order);
+	page = pfn_to_page(PHYS_PFN(phys));
+
+	info.magic = KHO_PAGE_MAGIC;
+	info.order = order;
+	page->private = info.page_private;
+
+	return 0;
+}
+
 struct kho_in {
 	phys_addr_t fdt_phys;
 	phys_addr_t scratch_phys;
@@ -616,6 +647,9 @@ struct kho_in {
 	u32 kexec_count;
 	struct kho_debugfs dbg;
 	struct kho_radix_tree radix_tree;
+	bool coarse_reserved;
+	phys_addr_t *busy_blocks;
+	unsigned int nr_busy_blocks;
 };
 
 static struct kho_in kho_in = {
@@ -902,19 +936,33 @@ static int __init kho_block_walk_table(phys_addr_t phys, void *data)
 	return kho_radix_add_key(digest, phys >> KHO_BLOCK_SHIFT);
 }
 
+struct kho_block_reserve_data {
+	unsigned int count;
+	unsigned int max;
+	phys_addr_t *blocks;
+};
+
 static int __init kho_block_reserve(unsigned long key, void *data)
 {
+	struct kho_block_reserve_data *d = data;
 	phys_addr_t start = key << KHO_BLOCK_SHIFT;
 	phys_addr_t size = 1UL << KHO_BLOCK_SHIFT;
-	unsigned int *count = data;
 	int err;
 
 	err = memblock_reserve(start, size);
 	if (err)
 		return err;
 
+	/*
+	 * Mark NOINIT to prevent memmap_init_reserved_pages() from
+	 * reinitializing struct pages and clobbering page->private
+	 * set by kho_preserved_page_setup().
+	 */
 	memblock_reserved_mark_noinit(start, size);
-	(*count)++;
+
+	if (d->count < d->max)
+		d->blocks[d->count] = start;
+	d->count++;
 
 	return 0;
 }
@@ -923,10 +971,12 @@ static int __init kho_block_reserve(unsigned long key, void *data)
  * kho_reserve_busy_blocks - coarsely reserve 1G blocks with preserved pages
  *
  * Walk the KHO radix tree to discover which 1G blocks contain preserved
- * memory. Reserve those blocks with memblock_reserve() and mark them as
- * NOINIT to prevent deferred struct page init from clobbering KHO metadata.
- * Then clear scratch-only mode so that hugetlb and other early allocations
- * can use the rest of memory.
+ * memory. Reserve those blocks with memblock_reserve().  Then clear
+ * scratch-only mode so that hugetlb and other early allocations can use
+ * the rest of memory.
+ *
+ * The list of reserved blocks is saved for phase 2 (kho_mem_retrieve),
+ * where struct pages for all pages in busy blocks are initialized.
  */
 void __init kho_reserve_busy_blocks(void)
 {
@@ -938,7 +988,8 @@ void __init kho_reserve_busy_blocks(void)
 		.key = kho_block_reserve,
 	};
 	struct kho_radix_tree digest = {};
-	unsigned int count = 0;
+	struct kho_block_reserve_data rdata;
+	phys_addr_t *blocks;
 	int err;
 
 	if (!kho_get_fdt())
@@ -956,12 +1007,28 @@ void __init kho_reserve_busy_blocks(void)
 	if (err)
 		goto destroy;
 
-	err = kho_radix_walk_tree(&digest, &reserve_cb, &count);
+	/* Pre-allocate array for block addresses (max 32 TiB / 1 GiB) */
+	blocks = memblock_alloc(PAGE_SIZE, sizeof(phys_addr_t));
+	if (!blocks) {
+		err = -ENOMEM;
+		goto destroy;
+	}
+
+	rdata.count = 0;
+	rdata.max = PAGE_SIZE / sizeof(phys_addr_t);
+	rdata.blocks = blocks;
+
+	err = kho_radix_walk_tree(&digest, &reserve_cb, &rdata);
 	if (err)
 		goto destroy;
 
+	kho_in.busy_blocks = blocks;
+	kho_in.nr_busy_blocks = rdata.count;
+	kho_in.coarse_reserved = true;
+
 	memblock_clear_kho_scratch_only();
-	pr_info("reserved %u busy 1G blocks for preserved memory\n", count);
+	pr_info("reserved %u busy 1G blocks for preserved memory\n",
+		rdata.count);
 
 destroy:
 	kho_radix_destroy_tree(&digest);
@@ -1581,11 +1648,42 @@ int kho_retrieve_subtree(const char *name, phys_addr_t *phys, size_t *size)
 }
 EXPORT_SYMBOL_GPL(kho_retrieve_subtree);
 
+/*
+ * Initialize struct pages for all pages in coarsely-reserved busy blocks.
+ * With deferred struct page init, the deferred kthread skips reserved
+ * regions.  Pages above the synchronous init boundary have uninitialized
+ * struct pages.  We must initialize them before any code (e.g.,
+ * set_zone_contiguous) iterates over pageblocks.
+ */
+static void __init kho_init_busy_block_pages(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < kho_in.nr_busy_blocks; i++) {
+		phys_addr_t base = kho_in.busy_blocks[i];
+		unsigned long block_pfns = 1UL << (KHO_BLOCK_SHIFT - PAGE_SHIFT);
+		unsigned long pfn = PHYS_PFN(base);
+		unsigned long end_pfn = pfn + block_pfns;
+		int nid;
+
+		for (; pfn < end_pfn; pfn++) {
+			if (!pfn_valid(pfn))
+				continue;
+			nid = early_pfn_to_nid(pfn);
+			init_deferred_page(pfn, nid);
+		}
+	}
+}
+
 static int __init kho_mem_retrieve(void)
 {
-	static const struct kho_radix_walk_cb cb = {
+	static const struct kho_radix_walk_cb reserve_cb = {
 		.key = kho_preserved_memory_reserve,
 	};
+	static const struct kho_radix_walk_cb setup_cb = {
+		.key = kho_preserved_page_setup,
+	};
+	const struct kho_radix_walk_cb *cb;
 	u64 start, end;
 	int err;
 
@@ -1593,8 +1691,13 @@ static int __init kho_mem_retrieve(void)
 	if (err)
 		return err;
 
+	cb = kho_in.coarse_reserved ? &setup_cb : &reserve_cb;
+
+	if (kho_in.coarse_reserved)
+		kho_init_busy_block_pages();
+
 	start = sched_clock();
-	err = kho_radix_walk_tree(&kho_in.radix_tree, &cb, NULL);
+	err = kho_radix_walk_tree(&kho_in.radix_tree, cb, NULL);
 	end = sched_clock();
 
 	pr_info("KHO_TIMING: radix tree walk: %llu ns\n", end - start);
