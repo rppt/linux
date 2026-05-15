@@ -13,6 +13,7 @@
 #include <linux/memory.h>
 #include <linux/notifier.h>
 #include <linux/sched.h>
+#include <linux/sched/clock.h>
 #include <linux/mman.h>
 #include <linux/memblock.h>
 #include <linux/page-isolation.h>
@@ -2686,8 +2687,12 @@ void __init __weak mem_init(void)
 {
 }
 
+static u64 mm_init_start_ns;
+
 void __init mm_core_init_early(void)
 {
+	mm_init_start_ns = sched_clock();
+
 	hugetlb_cma_reserve();
 	hugetlb_bootmem_alloc();
 
@@ -2747,4 +2752,7 @@ void __init mm_core_init(void)
 	kmsan_init_runtime();
 	mm_cache_init();
 	execmem_init();
+
+	pr_info("KHO_TIMING: mm_init total: %llu ns\n",
+		sched_clock() - mm_init_start_ns);
 }
