@@ -313,6 +313,10 @@ static inline bool memblock_is_kho_scratch(struct memblock_region *m)
 
 int memblock_search_pfn_nid(unsigned long pfn, unsigned long *start_pfn,
 			    unsigned long  *end_pfn);
+int memblock_phys_to_nid(phys_addr_t addr);
+int memblock_phys_to_target_node(phys_addr_t addr);
+int memblock_first_online_node(void);
+int memblock_add_numa_topology(phys_addr_t base, phys_addr_t size, int nid);
 void __next_mem_pfn_range(int *idx, int nid, unsigned long *out_start_pfn,
 			  unsigned long *out_end_pfn, int *out_nid);
 

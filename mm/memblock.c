@@ -773,6 +773,31 @@ int __init_memblock memblock_add_node(phys_addr_t base, phys_addr_t size,
  * Return:
  * 0 on success, -errno on failure.
  */
+/**
+ * memblock_add_numa_topology - record firmware NUMA topology for a range
+ * @base: base address of the range
+ * @size: size of the range
+ * @nid: firmware-declared NUMA node id
+ *
+ * Add a {base, size, nid} entry to memblock.numa_topo.  The range must
+ * not be in memblock.memory; it represents memory that is not (yet) RAM
+ * but for which firmware has declared a NUMA affinity that
+ * phys_to_target_node() must remember after init.
+ *
+ * Return:
+ * 0 on success, -errno on failure.
+ */
+int __init_memblock memblock_add_numa_topology(phys_addr_t base,
+					       phys_addr_t size, int nid)
+{
+	phys_addr_t end = base + size - 1;
+
+	memblock_dbg("%s: [%pa-%pa] nid=%d %pS\n", __func__,
+		     &base, &end, nid, (void *)_RET_IP_);
+
+	return memblock_add_range(&memblock.numa_topo, base, size, nid, 0);
+}
+
 int __init_memblock memblock_add(phys_addr_t base, phys_addr_t size)
 {
 	phys_addr_t end = base + size - 1;
@@ -2074,6 +2099,62 @@ int __init_memblock memblock_search_pfn_nid(unsigned long pfn,
 	*end_pfn = PFN_DOWN(type->regions[mid].base + type->regions[mid].size);
 
 	return memblock_get_region_node(&type->regions[mid]);
+}
+
+/**
+ * memblock_phys_to_nid - get the nid of the memory region containing @addr
+ * @addr: physical address to query
+ *
+ * Return: the NUMA node id of the memblock.memory region covering @addr,
+ * or %NUMA_NO_NODE if @addr is not in any memory region.
+ */
+int __init_memblock memblock_phys_to_nid(phys_addr_t addr)
+{
+	int mid = memblock_search(&memblock.memory, addr);
+
+	if (mid == -1)
+		return NUMA_NO_NODE;
+	return memblock_get_region_node(&memblock.memory.regions[mid]);
+}
+
+/**
+ * memblock_phys_to_target_node - get the target nid for @addr
+ * @addr: physical address to query
+ *
+ * Look up the NUMA node id that should be used when bringing physical
+ * memory at @addr online.  A memblock.numa_topo entry covering @addr is
+ * preferred over the nid recorded in memblock.memory, because it carries
+ * the firmware-declared affinity for memory that is not (yet) RAM.
+ *
+ * Return: the target NUMA node id, or %NUMA_NO_NODE.
+ */
+int __init_memblock memblock_phys_to_target_node(phys_addr_t addr)
+{
+	int mid = memblock_search(&memblock.numa_topo, addr);
+
+	if (mid != -1)
+		return memblock_get_region_node(&memblock.numa_topo.regions[mid]);
+
+	return memblock_phys_to_nid(addr);
+}
+
+/**
+ * memblock_first_online_node - find the first valid nid in memblock.memory
+ *
+ * Return: the NUMA node id of the first memblock.memory region with a
+ * valid nid, or %NUMA_NO_NODE if no such region exists.
+ */
+int __init_memblock memblock_first_online_node(void)
+{
+	struct memblock_region *region;
+
+	for_each_mem_region(region) {
+		int nid = memblock_get_region_node(region);
+
+		if (numa_valid_node(nid))
+			return nid;
+	}
+	return NUMA_NO_NODE;
 }
 
 /**
