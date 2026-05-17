@@ -51,6 +51,12 @@ extern unsigned long long max_possible_pfn;
  * memory reservations yet, so we get scratch memory from the previous
  * kernel that we know is good to use. It is the only memory that
  * allocations may happen from in this phase.
+ * @MEMBLOCK_RSRV_NUMA_TOPO: NUMA topology metadata for a physical range
+ * that is not in memblock.memory. The entry records a firmware-declared
+ * nid for memory that is not (yet) RAM, such as SRAT entries above
+ * max_pfn or CXL hot-pluggable windows. It must not be backed by struct
+ * pages, must not appear in the kernel direct map, and must not surface
+ * as IORESOURCE_SYSTEM_RAM.
  */
 enum memblock_flags {
 	MEMBLOCK_NONE		= 0x0,	/* No special request */
@@ -61,6 +67,7 @@ enum memblock_flags {
 	MEMBLOCK_RSRV_NOINIT	= 0x10,	/* don't initialize struct pages */
 	MEMBLOCK_RSRV_KERN	= 0x20,	/* memory reserved for kernel use */
 	MEMBLOCK_KHO_SCRATCH	= 0x40,	/* scratch memory for kexec handover */
+	MEMBLOCK_RSRV_NUMA_TOPO	= 0x80,	/* NUMA topology metadata only */
 };
 
 /**
@@ -138,6 +145,12 @@ static __always_inline int memblock_reserve(phys_addr_t base, phys_addr_t size)
 static __always_inline int memblock_reserve_kern(phys_addr_t base, phys_addr_t size)
 {
 	return __memblock_reserve(base, size, NUMA_NO_NODE, MEMBLOCK_RSRV_KERN);
+}
+
+static __always_inline int
+memblock_reserve_numa_topology(phys_addr_t base, phys_addr_t size, int nid)
+{
+	return __memblock_reserve(base, size, nid, MEMBLOCK_RSRV_NUMA_TOPO);
 }
 
 #ifdef CONFIG_HAVE_MEMBLOCK_PHYS_MAP
@@ -302,6 +315,11 @@ static inline bool memblock_is_driver_managed(struct memblock_region *m)
 static inline bool memblock_is_kho_scratch(struct memblock_region *m)
 {
 	return m->flags & MEMBLOCK_KHO_SCRATCH;
+}
+
+static inline bool memblock_is_numa_topo(struct memblock_region *m)
+{
+	return m->flags & MEMBLOCK_RSRV_NUMA_TOPO;
 }
 
 int memblock_search_pfn_nid(unsigned long pfn, unsigned long *start_pfn,
