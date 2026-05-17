@@ -14,8 +14,8 @@ static u8 *numa_distance;
 
 nodemask_t numa_nodes_parsed __initdata;
 
-static struct numa_meminfo numa_meminfo __initdata_or_meminfo;
-static struct numa_meminfo numa_reserved_meminfo __initdata_or_meminfo;
+static struct numa_meminfo numa_meminfo __initdata;
+static struct numa_meminfo numa_reserved_meminfo __initdata;
 
 /*
  * Set nodes, which have memory in @mi, in *@nodemask.
@@ -573,41 +573,18 @@ int __init numa_fill_memblks(u64 start, u64 end)
 	return 0;
 }
 
-#ifdef CONFIG_NUMA_KEEP_MEMINFO
-static int meminfo_to_nid(struct numa_meminfo *mi, u64 start)
-{
-	int i;
-
-	for (i = 0; i < mi->nr_blks; i++)
-		if (mi->blk[i].start <= start && mi->blk[i].end > start)
-			return mi->blk[i].nid;
-	return NUMA_NO_NODE;
-}
-
 int phys_to_target_node(u64 start)
 {
-	int nid = meminfo_to_nid(&numa_meminfo, start);
-	int reserved_nid = meminfo_to_nid(&numa_reserved_meminfo, start);
-
-	/*
-	 * Prefer online nodes unless the address is also described
-	 * by reserved ranges, in which case use the reserved nid.
-	 */
-	if (nid != NUMA_NO_NODE && reserved_nid == NUMA_NO_NODE)
-		return nid;
-
-	return reserved_nid;
+	return memblock_phys_to_target_node(start);
 }
 EXPORT_SYMBOL_GPL(phys_to_target_node);
 
 int memory_add_physaddr_to_nid(u64 start)
 {
-	int nid = meminfo_to_nid(&numa_meminfo, start);
+	int nid = memblock_phys_to_nid(start);
 
 	if (nid == NUMA_NO_NODE)
-		nid = numa_meminfo.blk[0].nid;
+		nid = memblock_first_online_node();
 	return nid;
 }
 EXPORT_SYMBOL_GPL(memory_add_physaddr_to_nid);
-
-#endif /* CONFIG_NUMA_KEEP_MEMINFO */
