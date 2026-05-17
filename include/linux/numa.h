@@ -12,13 +12,6 @@ static inline bool numa_valid_node(int nid)
 	return nid >= 0 && nid < MAX_NUMNODES;
 }
 
-/* optionally keep NUMA memory info available post init */
-#ifdef CONFIG_NUMA_KEEP_MEMINFO
-#define __initdata_or_meminfo
-#else
-#define __initdata_or_meminfo __initdata
-#endif
-
 #ifdef CONFIG_NUMA
 #include <asm/sparsemem.h>
 

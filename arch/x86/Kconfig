@@ -1604,7 +1604,7 @@ config X86_PMEM_LEGACY
 	depends on PHYS_ADDR_T_64BIT
 	depends on BLK_DEV
 	select X86_PMEM_LEGACY_DEVICE
-	select NUMA_KEEP_MEMINFO if NUMA
+	select ARCH_KEEP_MEMBLOCK if NUMA
 	select LIBNVDIMM
 	help
 	  Treat memory marked using the non-standard e820 type of 12 as used
@@ -1869,7 +1869,7 @@ config X86_SGX
 	depends on X86_64 && CPU_SUP_INTEL && X86_X2APIC
 	select CRYPTO_LIB_SHA256
 	select MMU_NOTIFIER
-	select NUMA_KEEP_MEMINFO if NUMA
+	select ARCH_KEEP_MEMBLOCK if NUMA
 	select XARRAY_MULTI
 	help
 	  Intel(R) Software Guard eXtensions (SGX) is a set of CPU instructions

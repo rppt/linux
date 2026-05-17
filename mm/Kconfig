@@ -442,10 +442,6 @@ config MEMBLOCK_KHO_SCRATCH
 config ARCH_KEEP_MEMBLOCK
 	bool
 
-# Keep arch NUMA mapping infrastructure post-init.
-config NUMA_KEEP_MEMINFO
-	bool
-
 config MEMORY_ISOLATION
 	bool
 
@@ -473,7 +469,7 @@ menuconfig MEMORY_HOTPLUG
 	depends on SPARSEMEM_VMEMMAP
 	depends on ARCH_ENABLE_MEMORY_HOTPLUG
 	depends on 64BIT
-	select NUMA_KEEP_MEMINFO if NUMA
+	select ARCH_KEEP_MEMBLOCK if NUMA
 
 if MEMORY_HOTPLUG
 
