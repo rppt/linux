@@ -2422,19 +2422,23 @@ repeat:
 
 	/*
 	 * initialize struct pages for reserved regions that don't have
-	 * the MEMBLOCK_RSRV_NOINIT flag set
+	 * the MEMBLOCK_RSRV_NOINIT flag set.  MEMBLOCK_RSRV_NUMA_TOPO
+	 * entries describe physical ranges that are not RAM, so they
+	 * have no struct pages to initialize.
 	 */
 	for_each_reserved_mem_region(region) {
-		if (!memblock_is_reserved_noinit(region)) {
-			nid = memblock_get_region_node(region);
-			start = region->base;
-			end = start + region->size;
+		if (memblock_is_reserved_noinit(region) ||
+		    memblock_is_numa_topo(region))
+			continue;
 
-			if (!numa_valid_node(nid))
-				nid = early_pfn_to_nid(PFN_DOWN(start));
+		nid = memblock_get_region_node(region);
+		start = region->base;
+		end = start + region->size;
 
-			memmap_init_reserved_range(start, end, nid);
-		}
+		if (!numa_valid_node(nid))
+			nid = early_pfn_to_nid(PFN_DOWN(start));
+
+		memmap_init_reserved_range(start, end, nid);
 	}
 }
 
