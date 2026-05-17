@@ -413,6 +413,23 @@ static int __init numa_register_meminfo(struct numa_meminfo *mi)
 	}
 
 	/*
+	 * Push every numa_reserved_meminfo entry into memblock.reserved with
+	 * the MEMBLOCK_RSRV_NUMA_TOPO flag.  These describe physical ranges
+	 * outside memblock.memory (SRAT entries above max_pfn, CXL CFMWS
+	 * hot-pluggable windows) whose firmware-declared nid must remain
+	 * available to phys_to_target_node() after init.
+	 */
+	for (i = 0; i < numa_reserved_meminfo.nr_blks; i++) {
+		struct numa_memblk *mb = &numa_reserved_meminfo.blk[i];
+
+		if (memblock_reserve_numa_topology(mb->start,
+						   mb->end - mb->start,
+						   mb->nid))
+			pr_warn("NUMA: failed to record topology for node %d [mem %#010Lx-%#010Lx]\n",
+				mb->nid, mb->start, mb->end - 1);
+	}
+
+	/*
 	 * At very early time, the kernel have to use some memory such as
 	 * loading the kernel image. We cannot prevent this anyway. So any
 	 * node the kernel resides in should be un-hotpluggable.
