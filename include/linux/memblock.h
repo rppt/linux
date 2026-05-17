@@ -101,12 +101,19 @@ struct memblock_type {
  * @current_limit: physical address of the current allocation limit
  * @memory: usable memory regions
  * @reserved: reserved memory regions
+ * @numa_topo: NUMA topology metadata for physical ranges that are not
+ * present in @memory but whose firmware-declared NUMA node id must be
+ * remembered (e.g. SRAT entries above max_pfn, CXL CFMWS hot-pluggable
+ * windows). Regions in @numa_topo carry only {base, size, nid}; they are
+ * not real reservations, have no struct pages, and are not visible to
+ * the memblock allocator or any iterator over @memory or @reserved.
  */
 struct memblock {
 	bool bottom_up;  /* is bottom up direction? */
 	phys_addr_t current_limit;
 	struct memblock_type memory;
 	struct memblock_type reserved;
+	struct memblock_type numa_topo;
 };
 
 extern struct memblock memblock;

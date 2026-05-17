@@ -32,6 +32,7 @@
 
 #define INIT_MEMBLOCK_REGIONS			128
 #define INIT_PHYSMEM_REGIONS			4
+#define INIT_MEMBLOCK_NUMA_TOPO_REGIONS		16
 
 #ifndef INIT_MEMBLOCK_RESERVED_REGIONS
 # define INIT_MEMBLOCK_RESERVED_REGIONS		INIT_MEMBLOCK_REGIONS
@@ -56,6 +57,10 @@
  *   in the system, for instance when the memory is restricted with
  *   ``mem=`` command line parameter
  * * ``reserved`` - describes the regions that were allocated
+ * * ``numa_topo`` - records firmware-declared NUMA node ids for
+ *   physical ranges that are not present in ``memory``: SRAT entries
+ *   above ``max_pfn``, CXL hot-pluggable windows, and similar future-RAM
+ *   areas. Entries are pure metadata; the allocator never sees them
  * * ``physmem`` - describes the actual physical memory available during
  *   boot regardless of the possible restrictions and memory hot(un)plug;
  *   the ``physmem`` type is only available on some architectures.
@@ -123,6 +128,7 @@ static bool kho_scratch_only;
 
 static struct memblock_region memblock_memory_init_regions[INIT_MEMBLOCK_MEMORY_REGIONS] __initdata_memblock;
 static struct memblock_region memblock_reserved_init_regions[INIT_MEMBLOCK_RESERVED_REGIONS] __initdata_memblock;
+static struct memblock_region memblock_numa_topo_init_regions[INIT_MEMBLOCK_NUMA_TOPO_REGIONS] __initdata_memblock;
 #ifdef CONFIG_HAVE_MEMBLOCK_PHYS_MAP
 static struct memblock_region memblock_physmem_init_regions[INIT_PHYSMEM_REGIONS];
 #endif
@@ -135,6 +141,10 @@ struct memblock memblock __initdata_memblock = {
 	.reserved.regions	= memblock_reserved_init_regions,
 	.reserved.max		= INIT_MEMBLOCK_RESERVED_REGIONS,
 	.reserved.name		= "reserved",
+
+	.numa_topo.regions	= memblock_numa_topo_init_regions,
+	.numa_topo.max		= INIT_MEMBLOCK_NUMA_TOPO_REGIONS,
+	.numa_topo.name		= "numa_topo",
 
 	.bottom_up		= false,
 	.current_limit		= MEMBLOCK_ALLOC_ANYWHERE,
@@ -172,6 +182,7 @@ static bool system_has_some_mirror __initdata_memblock;
 static int memblock_can_resize __initdata_memblock;
 static int memblock_memory_in_slab __initdata_memblock;
 static int memblock_reserved_in_slab __initdata_memblock;
+static int memblock_numa_topo_in_slab __initdata_memblock;
 
 bool __init_memblock memblock_has_mirror(void)
 {
@@ -408,6 +419,16 @@ void __init memblock_discard(void)
 			memblock_free(addr, size);
 	}
 
+	if (memblock.numa_topo.regions != memblock_numa_topo_init_regions) {
+		addr = memblock.numa_topo.regions;
+		size = PAGE_ALIGN(sizeof(struct memblock_region) *
+				  memblock.numa_topo.max);
+		if (memblock_numa_topo_in_slab)
+			kfree(addr);
+		else
+			memblock_free(addr, size);
+	}
+
 	memblock_memory = NULL;
 }
 #endif
@@ -456,6 +477,8 @@ static int __init_memblock memblock_double_array(struct memblock_type *type,
 	/* Retrieve the slab flag */
 	if (type == &memblock.memory)
 		in_slab = &memblock_memory_in_slab;
+	else if (type == &memblock.numa_topo)
+		in_slab = &memblock_numa_topo_in_slab;
 	else
 		in_slab = &memblock_reserved_in_slab;
 
@@ -510,7 +533,8 @@ static int __init_memblock memblock_double_array(struct memblock_type *type,
 	if (*in_slab)
 		kfree(old_array);
 	else if (old_array != memblock_memory_init_regions &&
-		 old_array != memblock_reserved_init_regions)
+		 old_array != memblock_reserved_init_regions &&
+		 old_array != memblock_numa_topo_init_regions)
 		memblock_free(old_array, old_alloc_size);
 
 	/*
@@ -2855,6 +2879,8 @@ static inline void memblock_debugfs_expose_arrays(struct dentry *root)
 			    &memblock.memory, &memblock_debug_fops);
 	debugfs_create_file("reserved", 0444, root,
 			    &memblock.reserved, &memblock_debug_fops);
+	debugfs_create_file("numa_topo", 0444, root,
+			    &memblock.numa_topo, &memblock_debug_fops);
 #ifdef CONFIG_HAVE_MEMBLOCK_PHYS_MAP
 	debugfs_create_file("physmem", 0444, root, &physmem,
 			    &memblock_debug_fops);
