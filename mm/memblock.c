@@ -2053,6 +2053,64 @@ int __init_memblock memblock_search_pfn_nid(unsigned long pfn,
 }
 
 /**
+ * memblock_phys_to_nid - get the nid of the memory region containing @addr
+ * @addr: physical address to query
+ *
+ * Return: the NUMA node id of the memblock.memory region covering @addr,
+ * or %NUMA_NO_NODE if @addr is not in any memory region.
+ */
+int __init_memblock memblock_phys_to_nid(phys_addr_t addr)
+{
+	int mid = memblock_search(&memblock.memory, addr);
+
+	if (mid == -1)
+		return NUMA_NO_NODE;
+	return memblock_get_region_node(&memblock.memory.regions[mid]);
+}
+
+/**
+ * memblock_phys_to_target_node - get the target nid for @addr
+ * @addr: physical address to query
+ *
+ * Look up the NUMA node id that should be used when bringing physical
+ * memory at @addr online.  A MEMBLOCK_RSRV_NUMA_TOPO entry covering @addr
+ * is preferred over the nid recorded in memblock.memory, because it
+ * carries the firmware-declared affinity for memory that is not (yet)
+ * RAM.
+ *
+ * Return: the target NUMA node id, or %NUMA_NO_NODE.
+ */
+int __init_memblock memblock_phys_to_target_node(phys_addr_t addr)
+{
+	int mid = memblock_search(&memblock.reserved, addr);
+
+	if (mid != -1 &&
+	    memblock_is_numa_topo(&memblock.reserved.regions[mid]))
+		return memblock_get_region_node(&memblock.reserved.regions[mid]);
+
+	return memblock_phys_to_nid(addr);
+}
+
+/**
+ * memblock_first_online_node - find the first valid nid in memblock.memory
+ *
+ * Return: the NUMA node id of the first memblock.memory region with a
+ * valid nid, or %NUMA_NO_NODE if no such region exists.
+ */
+int __init_memblock memblock_first_online_node(void)
+{
+	struct memblock_region *region;
+
+	for_each_mem_region(region) {
+		int nid = memblock_get_region_node(region);
+
+		if (numa_valid_node(nid))
+			return nid;
+	}
+	return NUMA_NO_NODE;
+}
+
+/**
  * memblock_is_region_memory - check if a region is a subset of memory
  * @base: base of region to check
  * @size: size of region to check
