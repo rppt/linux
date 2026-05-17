@@ -1243,7 +1243,16 @@ static bool should_skip_region(struct memblock_type *type,
 {
 	int m_nid = memblock_get_region_node(m);
 
-	/* we never skip regions when iterating memblock.reserved or physmem */
+	/*
+	 * MEMBLOCK_RSRV_NUMA_TOPO entries in memblock.reserved record nids
+	 * for physical ranges that are not RAM. They must not surface to
+	 * iterators that expect real reservations (struct page initialization,
+	 * IORESOURCE_SYSTEM_RAM reporting, KMSAN shadow recording, ...).
+	 */
+	if (memblock_is_numa_topo(m))
+		return true;
+
+	/* otherwise we never skip regions when iterating memblock.reserved or physmem */
 	if (type != memblock_memory)
 		return false;
 
