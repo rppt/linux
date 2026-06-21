@@ -467,25 +467,93 @@ void __init sparse_init(void)
 }
 
 /*
+ * Populate the memory maps of the @map_count sections that @nid owns.  The
+ * sections are visited by walking the memblock memory ranges of the node, so
+ * every pfn in [start, end) is known to be present and the sections can be
+ * iterated with a plain PAGES_PER_SECTION stride.
+ *
+ * The per-node usemap and memory map buffers are sized for @map_count and the
+ * HugeTLB vmemmap optimization preinitializes some sections up front, hence
+ * both are set up once, before the sections are populated.  A section that has
+ * already been given a memory map - preinitialized for HVO or owned by a
+ * neighbouring node where it crosses a node boundary - is skipped.
+ */
+static void __init __sparse_init_nid(int nid, unsigned long map_count)
+{
+	unsigned long start, end, pfn;
+	struct mem_section *ms;
+	struct page *map;
+	bool failed = false;
+	int i;
+
+	if (sparse_usage_init(nid, map_count)) {
+		pr_err("%s: node[%d] usemap allocation failed", __func__, nid);
+		failed = true;
+	} else {
+		sparse_buffer_init(map_count * section_map_size(), nid);
+		sparse_vmemmap_init_nid_early(nid);
+	}
+
+	for_each_mem_pfn_range(i, nid, &start, &end, NULL) {
+		for (pfn = start; pfn < end; pfn += PAGES_PER_SECTION) {
+			unsigned long pnum = pfn_to_section_nr(pfn);
+
+			ms = __nr_to_section(pnum);
+			if (valid_section(ms))
+				continue;
+
+			/*
+			 * Once an allocation has failed, mark the remaining
+			 * sections of this node not present, leaving the ones
+			 * initialized earlier (including memory maps owned by
+			 * another node) intact.
+			 */
+			if (failed) {
+				ms->section_mem_map = 0;
+				continue;
+			}
+
+			map = __populate_section_memmap(pfn, PAGES_PER_SECTION,
+					nid, NULL, NULL);
+			if (!map) {
+				pr_err("%s: node[%d] memory map backing failed. Some memory will not be available.",
+				       __func__, nid);
+				sparse_usage_fini();
+				sparse_buffer_fini();
+				ms->section_mem_map = 0;
+				failed = true;
+				continue;
+			}
+			memmap_boot_pages_add(DIV_ROUND_UP(PAGES_PER_SECTION * sizeof(struct page),
+							   PAGE_SIZE));
+			sparse_init_early_section(nid, map, pnum, 0);
+		}
+	}
+
+	if (!failed) {
+		sparse_usage_fini();
+		sparse_buffer_fini();
+	}
+}
+
+/*
  * __sparse_init() is a variant of sparse_init() that derives the set of
  * sections to initialize directly from the memblock memory regions rather than
  * from the present sections bitmap.  memblock holds the authoritative boot time
  * representation of the physical memory, so for_each_mem_pfn_range() is used to
- * walk the memory ranges per NUMA node.
+ * walk it.
  *
- * The memory ranges are visited in ascending order and consecutive ranges that
- * belong to the same node are accumulated together.  Marking the sections of a
- * range present via memory_present() also takes care of the configuration
- * specific bits, namely the CONFIG_SPARSEMEM_EXTREME section index allocation
- * and the NODE_NOT_IN_PAGE_FLAGS section-to-node table.  Once all the ranges of
- * a node have been collected, its sections are initialized with
- * sparse_init_nid().
+ * The ranges are visited in ascending order, so all the ranges of a node are
+ * consecutive.  memory_present() marks the sections of each range present and
+ * returns the number of sections newly claimed for the node; a section that
+ * spans a node boundary is owned, counted and populated by the node that claims
+ * it first.  Once the last range of a node has been seen, the exact section
+ * count is known and the node is populated by __sparse_init_nid().
  */
 void __init __sparse_init(void)
 {
-	unsigned long start, end;
-	unsigned long pnum_begin = 0, pnum_end = 0, map_count = 0;
-	int i, nid, nid_begin = NUMA_NO_NODE;
+	unsigned long start, end, map_count = 0;
+	int i, nid, cur_nid = NUMA_NO_NODE;
 
 	/* see include/linux/mmzone.h 'struct mem_section' definition */
 	BUILD_BUG_ON(!is_power_of_2(sizeof(struct mem_section)));
@@ -496,38 +564,16 @@ void __init __sparse_init(void)
 	set_pageblock_order();
 
 	for_each_mem_pfn_range(i, MAX_NUMNODES, &start, &end, &nid) {
-		unsigned long sec_start = pfn_to_section_nr(start);
-		unsigned long sec_end = pfn_to_section_nr(end - 1) + 1;
-
-		/*
-		 * A range on a different node completes the previous node:
-		 * initialize the sections accumulated so far before switching.
-		 */
-		if (nid != nid_begin && map_count) {
-			sparse_init_nid(nid_begin, pnum_begin, pnum_end,
-					map_count);
+		if (map_count && nid != cur_nid) {
+			__sparse_init_nid(cur_nid, map_count);
 			map_count = 0;
 		}
-
-		if (!map_count) {
-			nid_begin = nid;
-			/*
-			 * A section spanning two nodes belongs to the node that
-			 * claimed it first, i.e. the previous one, so skip the
-			 * sections already covered by the previous node.
-			 */
-			pnum_begin = max(sec_start, pnum_end);
-			pnum_end = max(sec_end, pnum_begin);
-		} else {
-			pnum_end = max(pnum_end, sec_end);
-		}
-
+		cur_nid = nid;
 		map_count += memory_present(nid, start, end);
 	}
-
 	/* cover the last node */
 	if (map_count)
-		sparse_init_nid(nid_begin, pnum_begin, pnum_end, map_count);
+		__sparse_init_nid(cur_nid, map_count);
 
 	if (compound_info_has_mask()) {
 		VM_WARN_ON_ONCE(!IS_ALIGNED((unsigned long) pfn_to_page(0),
