@@ -167,10 +167,14 @@ static inline unsigned long first_present_section_nr(void)
 	return next_present_section_nr(-1);
 }
 
-/* Record a memory area against a node. */
-static void __init memory_present(int nid, unsigned long start, unsigned long end)
+/*
+ * Record a memory area against a node.  Returns the number of sections that
+ * were newly marked present by this call.
+ */
+static unsigned long __init memory_present(int nid, unsigned long start,
+					   unsigned long end)
 {
-	unsigned long pfn;
+	unsigned long pfn, nr_present = 0;
 
 	start &= PAGE_SECTION_MASK;
 	mminit_validate_memmodel_limits(&start, &end);
@@ -186,8 +190,30 @@ static void __init memory_present(int nid, unsigned long start, unsigned long en
 			ms->section_mem_map = sparse_encode_early_nid(nid) |
 							SECTION_IS_ONLINE;
 			__section_mark_present(ms, section_nr);
+			nr_present++;
 		}
 	}
+
+	return nr_present;
+}
+
+/*
+ * Allocate the array of mem_section root pointers.  With
+ * CONFIG_SPARSEMEM_EXTREME the roots are allocated dynamically, otherwise
+ * mem_section is a statically allocated array and this is a no-op.
+ */
+static void __init sparse_alloc_section_roots(void)
+{
+#ifdef CONFIG_SPARSEMEM_EXTREME
+	unsigned long size, align;
+
+	if (likely(mem_section))
+		return;
+
+	size = sizeof(struct mem_section *) * NR_SECTION_ROOTS;
+	align = 1 << (INTERNODE_CACHE_SHIFT);
+	mem_section = memblock_alloc_or_panic(size, align);
+#endif
 }
 
 /*
@@ -200,15 +226,7 @@ static void __init memblocks_present(void)
 	unsigned long start, end;
 	int i, nid;
 
-#ifdef CONFIG_SPARSEMEM_EXTREME
-	if (unlikely(!mem_section)) {
-		unsigned long size, align;
-
-		size = sizeof(struct mem_section *) * NR_SECTION_ROOTS;
-		align = 1 << (INTERNODE_CACHE_SHIFT);
-		mem_section = memblock_alloc_or_panic(size, align);
-	}
-#endif
+	sparse_alloc_section_roots();
 
 	for_each_mem_pfn_range(i, MAX_NUMNODES, &start, &end, &nid)
 		memory_present(nid, start, end);
@@ -445,5 +463,76 @@ void __init sparse_init(void)
 	}
 	/* cover the last node */
 	sparse_init_nid(nid_begin, pnum_begin, pnum_end, map_count);
+	vmemmap_populate_print_last();
+}
+
+/*
+ * __sparse_init() is a variant of sparse_init() that derives the set of
+ * sections to initialize directly from the memblock memory regions rather than
+ * from the present sections bitmap.  memblock holds the authoritative boot time
+ * representation of the physical memory, so for_each_mem_pfn_range() is used to
+ * walk the memory ranges per NUMA node.
+ *
+ * The memory ranges are visited in ascending order and consecutive ranges that
+ * belong to the same node are accumulated together.  Marking the sections of a
+ * range present via memory_present() also takes care of the configuration
+ * specific bits, namely the CONFIG_SPARSEMEM_EXTREME section index allocation
+ * and the NODE_NOT_IN_PAGE_FLAGS section-to-node table.  Once all the ranges of
+ * a node have been collected, its sections are initialized with
+ * sparse_init_nid().
+ */
+void __init __sparse_init(void)
+{
+	unsigned long start, end;
+	unsigned long pnum_begin = 0, pnum_end = 0, map_count = 0;
+	int i, nid, nid_begin = NUMA_NO_NODE;
+
+	/* see include/linux/mmzone.h 'struct mem_section' definition */
+	BUILD_BUG_ON(!is_power_of_2(sizeof(struct mem_section)));
+
+	sparse_alloc_section_roots();
+
+	/* Setup pageblock_order for HUGETLB_PAGE_SIZE_VARIABLE */
+	set_pageblock_order();
+
+	for_each_mem_pfn_range(i, MAX_NUMNODES, &start, &end, &nid) {
+		unsigned long sec_start = pfn_to_section_nr(start);
+		unsigned long sec_end = pfn_to_section_nr(end - 1) + 1;
+
+		/*
+		 * A range on a different node completes the previous node:
+		 * initialize the sections accumulated so far before switching.
+		 */
+		if (nid != nid_begin && map_count) {
+			sparse_init_nid(nid_begin, pnum_begin, pnum_end,
+					map_count);
+			map_count = 0;
+		}
+
+		if (!map_count) {
+			nid_begin = nid;
+			/*
+			 * A section spanning two nodes belongs to the node that
+			 * claimed it first, i.e. the previous one, so skip the
+			 * sections already covered by the previous node.
+			 */
+			pnum_begin = max(sec_start, pnum_end);
+			pnum_end = max(sec_end, pnum_begin);
+		} else {
+			pnum_end = max(pnum_end, sec_end);
+		}
+
+		map_count += memory_present(nid, start, end);
+	}
+
+	/* cover the last node */
+	if (map_count)
+		sparse_init_nid(nid_begin, pnum_begin, pnum_end, map_count);
+
+	if (compound_info_has_mask()) {
+		VM_WARN_ON_ONCE(!IS_ALIGNED((unsigned long) pfn_to_page(0),
+				    MAX_FOLIO_VMEMMAP_ALIGN));
+	}
+
 	vmemmap_populate_print_last();
 }
