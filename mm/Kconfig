@@ -1326,6 +1326,16 @@ config GUP_TEST
 comment "GUP_TEST needs to have DEBUG_FS enabled"
 	depends on !GUP_TEST && !DEBUG_FS
 
+config MEMCG_TRANSFER_TEST
+	bool "Enable shmem memory cgroup charge transfer test interface"
+	depends on DEBUG_FS && MEMCG && SHMEM
+	help
+	  Provides /sys/kernel/debug/memcg_transfer, a test-only ioctl
+	  interface for transferring the existing memory cgroup charges of an
+	  unmapped shmem file to another cgroup.
+
+	  If unsure, say N.
+
 config GUP_GET_PXX_LOW_HIGH
 	bool
 
