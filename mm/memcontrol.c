@@ -5409,6 +5409,220 @@ void mem_cgroup_migrate(struct folio *old, struct folio *new)
 	old->memcg_data = 0;
 }
 
+/*
+ * Charge transfer moves the memcg ownership of a set of quiesced folios from
+ * their current (source) memory cgroups to a single target memory cgroup. It
+ * is split into a fallible reservation phase and an infallible commit phase so
+ * that no accounting is mutated until the whole destination charge is secured.
+ *
+ * mem_cgroup_transfer_reserve() applies the normal charging policy and may
+ * sleep and fail; mem_cgroup_transfer_prepare_commit() verifies the target
+ * after preparation; mem_cgroup_transfer_commit() runs under cgroup_mutex,
+ * does not sleep and cannot fail; mem_cgroup_transfer_cancel() refunds the
+ * part of the reservation that was not consumed and releases the transaction.
+ */
+struct mem_cgroup_charge_transfer {
+	struct mem_cgroup *target;
+	unsigned int nr_reserved;
+	struct obj_cgroup *node_objcg[];
+};
+
+/**
+ * mem_cgroup_transfer_reserve - reserve a destination charge transfer
+ * @target: memory cgroup to receive the charge
+ * @nr_pages: number of pages that will be transferred
+ * @gfp: reclaim mode
+ *
+ * Reserve the complete destination charge for a subsequent charge transfer,
+ * applying the normal memory.max, memory.high, reclaim and OOM policy of
+ * @target. The reservation may be partially consumed by
+ * mem_cgroup_transfer_commit() and must be released with
+ * mem_cgroup_transfer_cancel(), which refunds whatever was not consumed.
+ *
+ * Charge transfer is a cgroup v2 operation only. May sleep.
+ *
+ * Return: the transaction handle, or an ERR_PTR() on failure.
+ */
+struct mem_cgroup_charge_transfer *
+mem_cgroup_transfer_reserve(struct mem_cgroup *target, unsigned int nr_pages,
+			    gfp_t gfp)
+{
+	struct mem_cgroup_charge_transfer *xfer;
+
+	if (mem_cgroup_disabled() || !cgroup_subsys_on_dfl(memory_cgrp_subsys))
+		return ERR_PTR(-EOPNOTSUPP);
+
+	xfer = kvzalloc(struct_size(xfer, node_objcg, nr_node_ids), gfp);
+	if (!xfer)
+		return ERR_PTR(-ENOMEM);
+
+	if (nr_pages && try_charge(target, gfp, nr_pages)) {
+		kvfree(xfer);
+		return ERR_PTR(-ENOMEM);
+	}
+
+	css_get(&target->css);
+	xfer->target = target;
+	xfer->nr_reserved = nr_pages;
+
+	return xfer;
+}
+
+/**
+ * mem_cgroup_transfer_prepare_commit - validate a transfer target for commit
+ * @xfer: transaction handle from mem_cgroup_transfer_reserve()
+ *
+ * Verify that the target is still online after the sleeping preparation
+ * phase. The caller must hold cgroup_mutex, which keeps the target online
+ * until the complete non-sleeping commit phase has finished.
+ *
+ * Return: 0 if the commit may proceed, or -ENODEV if the target is offlining.
+ */
+int
+mem_cgroup_transfer_prepare_commit(struct mem_cgroup_charge_transfer *xfer)
+{
+	int nid;
+
+	lockdep_assert_held(&cgroup_mutex);
+
+	if (!css_tryget_online(&xfer->target->css))
+		return -ENODEV;
+	css_put(&xfer->target->css);
+
+	for_each_node(nid) {
+		struct mem_cgroup_per_node *pn = xfer->target->nodeinfo[nid];
+		struct obj_cgroup *objcg;
+
+		objcg = rcu_dereference_protected(pn->objcg,
+						  lockdep_is_held(&cgroup_mutex));
+		if (!objcg || !obj_cgroup_tryget(objcg))
+			goto err;
+		xfer->node_objcg[nid] = objcg;
+	}
+
+	return 0;
+
+err:
+	while (--nid >= 0) {
+		obj_cgroup_put(xfer->node_objcg[nid]);
+		xfer->node_objcg[nid] = NULL;
+	}
+	return -ENODEV;
+}
+
+static void mem_cgroup_transfer_move_stats(struct folio *folio,
+					   struct mem_cgroup *src,
+					   struct mem_cgroup *dst)
+{
+	struct pglist_data *pgdat = folio_pgdat(folio);
+	struct lruvec *src_lruvec = mem_cgroup_lruvec(src, pgdat);
+	struct lruvec *dst_lruvec = mem_cgroup_lruvec(dst, pgdat);
+	long nr_pages = folio_nr_pages(folio);
+
+	mod_memcg_lruvec_state(src_lruvec, NR_FILE_PAGES, -nr_pages);
+	mod_memcg_lruvec_state(dst_lruvec, NR_FILE_PAGES, nr_pages);
+	mod_memcg_lruvec_state(src_lruvec, NR_SHMEM, -nr_pages);
+	mod_memcg_lruvec_state(dst_lruvec, NR_SHMEM, nr_pages);
+	if (folio_test_pmd_mappable(folio)) {
+		mod_memcg_lruvec_state(src_lruvec, NR_SHMEM_THPS, -nr_pages);
+		mod_memcg_lruvec_state(dst_lruvec, NR_SHMEM_THPS, nr_pages);
+	}
+	if (folio_test_dirty(folio) && mapping_can_writeback(folio->mapping)) {
+		mod_memcg_lruvec_state(src_lruvec, NR_FILE_DIRTY, -nr_pages);
+		mod_memcg_lruvec_state(dst_lruvec, NR_FILE_DIRTY, nr_pages);
+	}
+}
+
+/**
+ * mem_cgroup_transfer_commit - move a folio's charge to the transfer target
+ * @xfer: transaction handle from mem_cgroup_transfer_reserve()
+ * @folio: folio to move
+ *
+ * Move the memcg ownership of @folio from its source memory cgroup to the
+ * transfer target, consuming part of the reserved destination charge. The
+ * source page-counter charge is released and the applicable per-memcg shmem
+ * lruvec statistics are moved; the global node and zone statistics are left
+ * unchanged because the folio does not physically move.
+ *
+ * The caller must hold cgroup_mutex, and @folio must be locked, isolated from
+ * the LRU, unmapped, not under writeback, not in the swap cache and still
+ * present in its shmem mapping. This function does not sleep and cannot fail.
+ * Folios already charged to the target are left untouched.
+ *
+ * Return: the number of pages whose owner changed, which is zero when @folio
+ * is already charged to the target.
+ */
+unsigned long
+mem_cgroup_transfer_commit(struct mem_cgroup_charge_transfer *xfer,
+			   struct folio *folio)
+{
+	struct mem_cgroup *src_memcg, *target_memcg;
+	struct obj_cgroup *src_objcg, *target_objcg;
+	long nr_pages = folio_nr_pages(folio);
+	int nid = folio_nid(folio);
+
+	lockdep_assert_held(&cgroup_mutex);
+	VM_BUG_ON_FOLIO(!folio_test_locked(folio), folio);
+	VM_BUG_ON_FOLIO(folio_test_lru(folio), folio);
+	VM_BUG_ON_FOLIO(folio_mapped(folio), folio);
+	VM_BUG_ON_FOLIO(folio_test_writeback(folio), folio);
+	VM_BUG_ON_FOLIO(folio_test_swapcache(folio), folio);
+	VM_BUG_ON_FOLIO(!folio_memcg_charged(folio), folio);
+
+	target_objcg = xfer->node_objcg[nid];
+	VM_BUG_ON_FOLIO(!target_objcg, folio);
+
+	/*
+	 * Under cgroup_mutex neither the source nor the target objcg can be
+	 * reparented, so the resolved memcgs are stable.
+	 */
+	target_memcg = obj_cgroup_memcg(target_objcg);
+	src_objcg = folio_objcg(folio);
+	src_memcg = obj_cgroup_memcg(src_objcg);
+
+	if (src_memcg == target_memcg)
+		return 0;
+
+	VM_BUG_ON_FOLIO(nr_pages > xfer->nr_reserved, folio);
+
+	mem_cgroup_transfer_move_stats(folio, src_memcg, target_memcg);
+
+	obj_cgroup_get(target_objcg);
+	folio->memcg_data = (unsigned long)target_objcg;
+
+	xfer->nr_reserved -= nr_pages;
+
+	if (!obj_cgroup_is_root(src_objcg))
+		memcg_uncharge(src_memcg, nr_pages);
+	obj_cgroup_put(src_objcg);
+
+	return nr_pages;
+}
+
+/**
+ * mem_cgroup_transfer_cancel - release a charge transfer transaction
+ * @xfer: transaction handle from mem_cgroup_transfer_reserve()
+ *
+ * Refund the part of the destination reservation that was not consumed by
+ * mem_cgroup_transfer_commit(), drop all references held by the transaction
+ * and free it. Used both to abort a failed preparation and to finalize a
+ * completed transfer. May sleep, so it must be called after cgroup_mutex has
+ * been dropped.
+ */
+void mem_cgroup_transfer_cancel(struct mem_cgroup_charge_transfer *xfer)
+{
+	int nid;
+
+	if (xfer->nr_reserved > 0 && !mem_cgroup_is_root(xfer->target))
+		memcg_uncharge(xfer->target, xfer->nr_reserved);
+
+	for (nid = 0; nid < nr_node_ids; nid++)
+		obj_cgroup_put(xfer->node_objcg[nid]);
+
+	css_put(&xfer->target->css);
+	kvfree(xfer);
+}
+
 DEFINE_STATIC_KEY_FALSE(memcg_sockets_enabled_key);
 EXPORT_SYMBOL(memcg_sockets_enabled_key);
 

@@ -688,6 +688,16 @@ static inline void mem_cgroup_uncharge_folios(struct folio_batch *folios)
 void mem_cgroup_replace_folio(struct folio *old, struct folio *new);
 void mem_cgroup_migrate(struct folio *old, struct folio *new);
 
+struct mem_cgroup_charge_transfer;
+struct mem_cgroup_charge_transfer *
+mem_cgroup_transfer_reserve(struct mem_cgroup *target, unsigned int nr_pages,
+			    gfp_t gfp);
+int mem_cgroup_transfer_prepare_commit(struct mem_cgroup_charge_transfer *xfer);
+unsigned long
+mem_cgroup_transfer_commit(struct mem_cgroup_charge_transfer *xfer,
+			   struct folio *folio);
+void mem_cgroup_transfer_cancel(struct mem_cgroup_charge_transfer *xfer);
+
 /**
  * mem_cgroup_lruvec - get the lru list vector for a memcg & node
  * @memcg: memcg of the wanted lruvec
@@ -1174,6 +1184,31 @@ static inline void mem_cgroup_replace_folio(struct folio *old,
 }
 
 static inline void mem_cgroup_migrate(struct folio *old, struct folio *new)
+{
+}
+
+struct mem_cgroup_charge_transfer;
+static inline struct mem_cgroup_charge_transfer *
+mem_cgroup_transfer_reserve(struct mem_cgroup *target, unsigned int nr_pages,
+			    gfp_t gfp)
+{
+	return ERR_PTR(-EOPNOTSUPP);
+}
+
+static inline int
+mem_cgroup_transfer_prepare_commit(struct mem_cgroup_charge_transfer *xfer)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline unsigned long
+mem_cgroup_transfer_commit(struct mem_cgroup_charge_transfer *xfer,
+			   struct folio *folio)
+{
+	return 0;
+}
+
+static inline void mem_cgroup_transfer_cancel(struct mem_cgroup_charge_transfer *xfer)
 {
 }
 
