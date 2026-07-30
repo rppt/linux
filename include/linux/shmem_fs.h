@@ -163,6 +163,18 @@ static inline void shmem_uncharge(struct inode *inode, long pages)
 extern unsigned long shmem_partial_swap_usage(struct address_space *mapping,
 						pgoff_t start, pgoff_t end);
 
+#if defined(CONFIG_SHMEM) && defined(CONFIG_MEMCG)
+int shmem_transfer_memcg(struct file *file, struct mem_cgroup *target,
+			 unsigned long *nr_transferred);
+#else
+static inline int shmem_transfer_memcg(struct file *file,
+				       struct mem_cgroup *target,
+				       unsigned long *nr_transferred)
+{
+	return -EOPNOTSUPP;
+}
+#endif
+
 /* Flag allocation requirements to shmem_get_folio */
 enum sgp_type {
 	SGP_READ,	/* don't exceed i_size, don't allocate page */

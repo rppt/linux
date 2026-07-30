@@ -3218,6 +3218,330 @@ static const struct vm_uffd_ops shmem_uffd_ops = {
 };
 #endif /* CONFIG_USERFAULTFD */
 
+#ifdef CONFIG_MEMCG
+#define SHMEM_MEMCG_TRANSFER_MAX_FOLIOS	(16 * 1024)
+
+/*
+ * Take a prepared folio off its LRU list. The LRU code derives a folio's
+ * lruvec from its memory cgroup, so a folio must not be on any LRU list while
+ * its owner changes.
+ *
+ * A folio which has just been read back from swap is normally still queued in
+ * a per-CPU LRU cache; draining the local caches covers that. The cross-CPU
+ * drain, needed for a folio cached by another CPU, is done at most once per
+ * transfer to keep the cost of the operation bounded.
+ */
+static int shmem_transfer_isolate_folio(struct folio *folio, bool *drained)
+{
+	if (folio_isolate_lru(folio))
+		return 0;
+
+	if (!folio_may_be_lru_cached(folio))
+		return -EBUSY;
+
+	lru_add_drain();
+	if (folio_isolate_lru(folio))
+		return 0;
+
+	if (*drained)
+		return -EBUSY;
+
+	lru_add_drain_all();
+	*drained = true;
+
+	return folio_isolate_lru(folio) ? 0 : -EBUSY;
+}
+
+/*
+ * Quiesce one locked folio of the file being transferred. On success the folio
+ * stays locked and isolated until shmem_transfer_release_folios() drops both.
+ */
+static int shmem_transfer_prepare_folio(struct folio *folio, bool *drained)
+{
+	folio_wait_writeback(folio);
+
+	if (folio_mapped(folio))
+		return -EBUSY;
+
+	return shmem_transfer_isolate_folio(folio, drained);
+}
+
+/*
+ * Find the next entry of @mapping at or after *@index, skipping holes and the
+ * sibling slots of multi-index entries. A returned folio is pinned by an extra
+ * reference and covers *@index, so resuming the scan behind it always makes
+ * progress and visits every large folio exactly once.
+ */
+static void *shmem_transfer_next_entry(struct address_space *mapping,
+				       pgoff_t *index)
+{
+	XA_STATE(xas, &mapping->i_pages, *index);
+	struct folio *folio;
+	void *entry;
+
+	rcu_read_lock();
+	for (;;) {
+		entry = xas_find(&xas, ULONG_MAX);
+		if (xas_retry(&xas, entry))
+			continue;
+		if (!entry || xa_is_value(entry))
+			break;
+
+		folio = entry;
+		if (!folio_try_get(folio)) {
+			xas_reset(&xas);
+			continue;
+		}
+		if (unlikely(entry != xas_reload(&xas))) {
+			folio_put(folio);
+			xas_reset(&xas);
+			continue;
+		}
+		break;
+	}
+	if (entry)
+		*index = xas.xa_index;
+	rcu_read_unlock();
+
+	return entry;
+}
+
+/*
+ * Collect every page of @inode which is resident or in swap, leaving holes
+ * unallocated. Collected folios are locked and isolated and are chained
+ * through folio->lru, which is free while a folio is off the LRU.
+ */
+static int shmem_transfer_collect_folios(struct inode *inode,
+					 struct list_head *folios,
+					 unsigned int *nr_pages)
+{
+	struct address_space *mapping = inode->i_mapping;
+	gfp_t gfp = mapping_gfp_mask(mapping);
+	unsigned long nr = 0;
+	unsigned int folios_count = 0;
+	bool drained = false;
+	pgoff_t index = 0;
+	int error = 0;
+
+	for (;;) {
+		struct folio *folio;
+		void *entry;
+
+		cond_resched();
+
+		entry = shmem_transfer_next_entry(mapping, &index);
+		if (!entry)
+			break;
+
+		if (xa_is_value(entry)) {
+			folio = entry;
+			error = shmem_swapin_folio(inode, index, &folio,
+						   SGP_CACHE, gfp, NULL, NULL);
+			if (error == -EEXIST) {
+				error = 0;
+				continue;
+			}
+			if (error)
+				break;
+		} else {
+			folio = entry;
+			folio_lock(folio);
+			/*
+			 * Reclaim may have swapped the folio out between the
+			 * lookup and the lock, so look the index up again.
+			 */
+			if (unlikely(folio->mapping != mapping)) {
+				folio_unlock(folio);
+				folio_put(folio);
+				continue;
+			}
+		}
+
+		if (nr > UINT_MAX - folio_nr_pages(folio))
+			error = -EFBIG;
+		else if (folios_count == SHMEM_MEMCG_TRANSFER_MAX_FOLIOS)
+			error = -E2BIG;
+		else
+			error = shmem_transfer_prepare_folio(folio, &drained);
+		if (error) {
+			folio_unlock(folio);
+			folio_put(folio);
+			break;
+		}
+
+		list_add_tail(&folio->lru, folios);
+		nr += folio_nr_pages(folio);
+		folios_count++;
+
+		index = folio_next_index(folio);
+		/* Beware 32-bit wraparound */
+		if (!index)
+			break;
+	}
+
+	*nr_pages = nr;
+
+	return error;
+}
+
+static bool shmem_transfer_mapping_stable(struct address_space *mapping,
+					  unsigned int nr_pages)
+{
+	XA_STATE(xas, &mapping->i_pages, 0);
+	unsigned long nr = 0;
+	bool stable = true;
+	void *entry;
+
+	xas_lock_irq(&xas);
+	xas_for_each(&xas, entry, ULONG_MAX) {
+		if (xa_is_value(entry)) {
+			stable = false;
+			break;
+		}
+
+		nr += 1UL << xas_get_order(&xas);
+		if (nr > nr_pages) {
+			stable = false;
+			break;
+		}
+	}
+	xas_unlock_irq(&xas);
+
+	return stable && nr == nr_pages;
+}
+
+static unsigned int shmem_transfer_nr_pages(struct list_head *folios,
+					    struct mem_cgroup *target)
+{
+	unsigned int nr_pages = 0;
+	struct folio *folio;
+
+	rcu_read_lock();
+	list_for_each_entry(folio, folios, lru) {
+		if (folio_memcg(folio) != target)
+			nr_pages += folio_nr_pages(folio);
+	}
+	rcu_read_unlock();
+
+	return nr_pages;
+}
+
+/*
+ * Return every collected folio to the LRU, which now selects the lruvec of its
+ * new owner, and drop the lock and the reference taken while collecting it.
+ * May sleep, so cgroup_mutex must have been dropped by now.
+ */
+static void shmem_transfer_release_folios(struct list_head *folios)
+{
+	struct folio *folio, *next;
+
+	list_for_each_entry_safe(folio, next, folios, lru) {
+		list_del(&folio->lru);
+		folio_unlock(folio);
+		folio_putback_lru(folio);
+		folio_put(folio);
+		cond_resched();
+	}
+}
+
+/**
+ * shmem_transfer_memcg - transfer a shmem file's charges to a memory cgroup
+ * @file: shmem file to transfer
+ * @target: memory cgroup which becomes the owner of the file's pages
+ * @nr_transferred: number of pages whose owner changed
+ *
+ * Move the memory cgroup ownership of all pages of @file to @target. Pages in
+ * swap are read back into memory first, charged to their existing swap owner,
+ * while sparse holes are preserved and are not instantiated.
+ *
+ * Files with VMAs cannot be transferred. The accounting change is atomic:
+ * either the whole file is transferred or nothing is. Reading pages back from
+ * swap is a preparatory side effect which is not undone when the transfer
+ * fails.
+ *
+ * Context: cgroup v2 only. May sleep. The caller must hold a reference on the
+ * css of @target.
+ * Return: 0 on success, else a negative error code.
+ */
+int shmem_transfer_memcg(struct file *file, struct mem_cgroup *target,
+			 unsigned long *nr_transferred)
+{
+	struct mem_cgroup_charge_transfer *xfer;
+	struct inode *inode = file_inode(file);
+	struct address_space *mapping = inode->i_mapping;
+	unsigned long nr_moved = 0;
+	unsigned int nr_pages, nr_transfer;
+	struct folio *folio;
+	LIST_HEAD(folios);
+	int error;
+
+	if (!shmem_file(file) || !S_ISREG(inode->i_mode))
+		return -EINVAL;
+	if (mem_cgroup_disabled() || !cgroup_subsys_on_dfl(memory_cgrp_subsys))
+		return -EOPNOTSUPP;
+
+	inode_lock(inode);
+
+	error = shmem_transfer_collect_folios(inode, &folios, &nr_pages);
+	if (error)
+		goto out;
+	if (mapping_mapped(mapping)) {
+		error = -EBUSY;
+		goto out;
+	}
+
+	nr_transfer = shmem_transfer_nr_pages(&folios, target);
+	xfer = mem_cgroup_transfer_reserve(target, nr_transfer, GFP_KERNEL);
+	if (IS_ERR(xfer)) {
+		error = PTR_ERR(xfer);
+		goto out;
+	}
+
+	/*
+	 * cgroup_mutex keeps the target online and stops source and target
+	 * objcgs from being reparented while ownership moves. It nests outside
+	 * i_mmap_rwsem so reclaim cannot close a lock cycle through rmap.
+	 */
+	cgroup_lock();
+	error = mem_cgroup_transfer_prepare_commit(xfer);
+	if (error)
+		goto out_unlock_cgroup;
+
+	/*
+	 * Folio locks nest outside i_mmap_rwsem. With all existing folios
+	 * locked, exclude new VMAs and verify that preparation did not miss an
+	 * entry inserted by a racing userfaultfd operation.
+	 */
+	i_mmap_lock_write(mapping);
+	if (mapping_mapped(mapping)) {
+		error = -EBUSY;
+		goto out_unlock_mmap;
+	}
+	if (!shmem_transfer_mapping_stable(mapping, nr_pages)) {
+		error = -EAGAIN;
+		goto out_unlock_mmap;
+	}
+
+	if (nr_transfer) {
+		list_for_each_entry(folio, &folios, lru)
+			nr_moved += mem_cgroup_transfer_commit(xfer, folio);
+	}
+
+out_unlock_mmap:
+	i_mmap_unlock_write(mapping);
+out_unlock_cgroup:
+	cgroup_unlock();
+	mem_cgroup_transfer_cancel(xfer);
+out:
+	shmem_transfer_release_folios(&folios);
+	inode_unlock(inode);
+
+	*nr_transferred = nr_moved;
+
+	return error;
+}
+#endif /* CONFIG_MEMCG */
+
 #ifdef CONFIG_TMPFS
 static const struct inode_operations shmem_symlink_inode_operations;
 static const struct inode_operations shmem_short_symlink_operations;
