@@ -2,6 +2,7 @@
 #include <linux/node.h>
 #include <linux/mmzone.h>
 #include <linux/compaction.h>
+#include <linux/userfaultfd_k.h>
 /*
  * The order of these masks is important. Matching masks will be seen
  * first and the left over flags will end up showing by themselves.
@@ -180,18 +181,6 @@ IF_HAVE_PG_ARCH_3(arch_3)
 #define IF_HAVE_VM_SOFTDIRTY(flag,name)
 #endif
 
-#ifdef CONFIG_HAVE_ARCH_USERFAULTFD_MINOR
-# define IF_HAVE_UFFD_MINOR(flag, name) {flag, name},
-#else
-# define IF_HAVE_UFFD_MINOR(flag, name)
-#endif
-
-#ifdef CONFIG_USERFAULTFD_RWP
-# define IF_HAVE_UFFD_RWP(flag, name) {flag, name},
-#else
-# define IF_HAVE_UFFD_RWP(flag, name)
-#endif
-
 #if defined(CONFIG_64BIT) || defined(CONFIG_PPC32)
 # define IF_HAVE_VM_DROPPABLE(flag, name) {flag, name},
 #else
@@ -208,12 +197,9 @@ IF_HAVE_PG_ARCH_3(arch_3)
 	{VM_MAYEXEC,			"mayexec"	},		\
 	{VM_MAYSHARE,			"mayshare"	},		\
 	{VM_GROWSDOWN,			"growsdown"	},		\
-	{VM_UFFD_MISSING,		"uffd_missing"	},		\
-IF_HAVE_UFFD_MINOR(VM_UFFD_MINOR,	"uffd_minor"	)		\
+	{VM_UFFD,			"uffd"		},		\
 	{VM_PFNMAP,			"pfnmap"	},		\
 	{VM_MAYBE_GUARD,		"maybe_guard"	},		\
-	{VM_UFFD_WP,			"uffd_wp"	},		\
-IF_HAVE_UFFD_RWP(VM_UFFD_RWP,		"uffd_rwp"	)		\
 	{VM_LOCKED,			"locked"	},		\
 	{VM_IO,				"io"		},		\
 	{VM_SEQ_READ,			"seqread"	},		\
@@ -238,6 +224,17 @@ IF_HAVE_VM_DROPPABLE(VM_DROPPABLE,	"droppable"	)		\
 #define show_vma_flags(flags)						\
 	(flags) ? __print_flags(flags, "|",				\
 	__def_vmaflag_names						\
+	) : "none"
+
+#define __def_uffd_mode_names						\
+	{UFFD_MODE_MISSING,		"missing"	},		\
+	{UFFD_MODE_MINOR,		"minor"		},		\
+	{UFFD_MODE_RWP,			"rwp"		},		\
+	{UFFD_MODE_WP,			"wp"		}
+
+#define show_uffd_modes(mode)						\
+	(mode) ? __print_flags(mode, "|",				\
+	__def_uffd_mode_names						\
 	) : "none"
 
 #ifdef CONFIG_COMPACTION

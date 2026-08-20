@@ -154,10 +154,36 @@ EXPORT_SYMBOL(dump_page);
 #ifdef CONFIG_DEBUG_VM
 
 #ifdef CONFIG_USERFAULTFD
+static const struct trace_print_flags uffd_mode_names[] = {
+	__def_uffd_mode_names,
+	{0, NULL}
+};
+
+static const char *uffd_mode_string(char *buf, size_t size, unsigned int mode)
+{
+	const struct trace_print_flags *names;
+	size_t pos = 0;
+
+	for (names = uffd_mode_names; names->name; names++) {
+		if (!(mode & names->mask))
+			continue;
+		pos += scnprintf(buf + pos, size - pos, "%s%s",
+				 pos ? "|" : "", names->name);
+	}
+
+	if (!pos)
+		scnprintf(buf, size, "none");
+
+	return buf;
+}
+
 static const char *uffd_state_string(char *buf, size_t size,
 				     const struct vm_uffd_state *state)
 {
-	scnprintf(buf, size, "ctx %px", state->ctx);
+	char mode_buf[32];
+
+	scnprintf(buf, size, "ctx %px mode %#x(%s)", state->ctx, state->mode,
+		  uffd_mode_string(mode_buf, sizeof(mode_buf), state->mode));
 
 	return buf;
 }
