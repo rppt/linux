@@ -168,6 +168,37 @@ static inline bool is_mergeable_vm_userfaultfd_ctx(const struct vm_area_struct *
 	return vma->vm_userfaultfd_ctx.ctx == vm_ctx.ctx;
 }
 
+static inline bool userfaultfd_missing(const struct vm_area_struct *vma)
+{
+	return vma_test_any_mask(vma, VMA_UFFD_MISSING);
+}
+
+static inline bool userfaultfd_wp(const struct vm_area_struct *vma)
+{
+	return vma_test_any_mask(vma, VMA_UFFD_WP);
+}
+
+static inline bool userfaultfd_minor(const struct vm_area_struct *vma)
+{
+	return vma_test_any_mask(vma, VMA_UFFD_MINOR);
+}
+
+static inline bool userfaultfd_rwp(const struct vm_area_struct *vma)
+{
+	/*
+	 * Callers gate PAGE_NONE usage on this; PAGE_NONE is a BUILD_BUG()
+	 * without CONFIG_ARCH_HAS_PTE_PROTNONE, so fold to false.
+	 */
+	if (!IS_ENABLED(CONFIG_ARCH_HAS_PTE_PROTNONE))
+		return false;
+	return vma_test_single_mask(vma, VMA_UFFD_RWP);
+}
+
+static inline bool userfaultfd_protected(const struct vm_area_struct *vma)
+{
+	return userfaultfd_wp(vma) || userfaultfd_rwp(vma);
+}
+
 /*
  * Never enable huge pmd sharing on some uffd registered vmas:
  *
@@ -202,37 +233,6 @@ static inline bool uffd_disable_fault_around(const struct vm_area_struct *vma)
 	return vma_test_any_mask(vma,
 		mk_vma_flags_from_masks(VMA_UFFD_WP, VMA_UFFD_RWP,
 					VMA_UFFD_MINOR));
-}
-
-static inline bool userfaultfd_missing(const struct vm_area_struct *vma)
-{
-	return vma_test_any_mask(vma, VMA_UFFD_MISSING);
-}
-
-static inline bool userfaultfd_wp(const struct vm_area_struct *vma)
-{
-	return vma_test_any_mask(vma, VMA_UFFD_WP);
-}
-
-static inline bool userfaultfd_minor(const struct vm_area_struct *vma)
-{
-	return vma_test_any_mask(vma, VMA_UFFD_MINOR);
-}
-
-static inline bool userfaultfd_rwp(const struct vm_area_struct *vma)
-{
-	/*
-	 * Callers gate PAGE_NONE usage on this; PAGE_NONE is a BUILD_BUG()
-	 * without CONFIG_ARCH_HAS_PTE_PROTNONE, so fold to false.
-	 */
-	if (!IS_ENABLED(CONFIG_ARCH_HAS_PTE_PROTNONE))
-		return false;
-	return vma_test_single_mask(vma, VMA_UFFD_RWP);
-}
-
-static inline bool userfaultfd_protected(const struct vm_area_struct *vma)
-{
-	return userfaultfd_wp(vma) || userfaultfd_rwp(vma);
 }
 
 static inline bool userfaultfd_pte_wp(const struct vm_area_struct *vma,
