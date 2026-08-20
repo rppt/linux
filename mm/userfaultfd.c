@@ -2510,7 +2510,7 @@ static bool userfaultfd_rwp_async_ctx(struct userfaultfd_ctx *ctx)
  * meaningful when userfaultfd_wp()==true on the vma and when it's
  * anonymous.
  */
-bool userfaultfd_wp_unpopulated(struct vm_area_struct *vma)
+bool userfaultfd_wp_unpopulated(const struct vm_area_struct *vma)
 {
 	struct userfaultfd_ctx *ctx = vma->vm_userfaultfd_ctx.ctx;
 
@@ -4535,12 +4535,12 @@ out:
 	return ret;
 }
 
-bool userfaultfd_wp_async(struct vm_area_struct *vma)
+bool userfaultfd_wp_async(const struct vm_area_struct *vma)
 {
 	return userfaultfd_wp_async_ctx(vma->vm_userfaultfd_ctx.ctx);
 }
 
-bool userfaultfd_rwp_async(struct vm_area_struct *vma)
+bool userfaultfd_rwp_async(const struct vm_area_struct *vma)
 {
 	return userfaultfd_rwp_async_ctx(vma->vm_userfaultfd_ctx.ctx);
 }

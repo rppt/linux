@@ -203,7 +203,7 @@ static inline bool vma_soft_dirty_enabled(struct vm_area_struct *vma)
 	return false;
 }
 
-static inline bool userfaultfd_wp(struct vm_area_struct *vma)
+static inline bool userfaultfd_wp(const struct vm_area_struct *vma)
 {
 	return false;
 }
