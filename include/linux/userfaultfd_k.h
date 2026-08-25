@@ -213,9 +213,8 @@ static inline bool userfaultfd_protected(const struct vm_area_struct *vma)
  */
 static inline bool uffd_disable_huge_pmd_share(const struct vm_area_struct *vma)
 {
-	return vma_test_any_mask(vma,
-		mk_vma_flags_from_masks(VMA_UFFD_WP, VMA_UFFD_RWP,
-					VMA_UFFD_MINOR));
+	return userfaultfd_minor(vma) || userfaultfd_wp(vma) ||
+	       userfaultfd_rwp(vma);
 }
 
 /*
@@ -230,9 +229,8 @@ static inline bool uffd_disable_huge_pmd_share(const struct vm_area_struct *vma)
  */
 static inline bool uffd_disable_fault_around(const struct vm_area_struct *vma)
 {
-	return vma_test_any_mask(vma,
-		mk_vma_flags_from_masks(VMA_UFFD_WP, VMA_UFFD_RWP,
-					VMA_UFFD_MINOR));
+	return userfaultfd_minor(vma) || userfaultfd_wp(vma) ||
+	       userfaultfd_rwp(vma);
 }
 
 static inline bool userfaultfd_pte_wp(const struct vm_area_struct *vma,
