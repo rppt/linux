@@ -2207,39 +2207,33 @@ static unsigned int userfaultfd_features(struct userfaultfd_ctx *ctx)
 	return READ_ONCE(ctx->features);
 }
 
-static bool userfaultfd_wp_async_ctx(struct userfaultfd_ctx *ctx)
-{
-	return ctx && (userfaultfd_features(ctx) & UFFD_FEATURE_WP_ASYNC);
-}
-
-static bool userfaultfd_rwp_async_ctx(struct userfaultfd_ctx *ctx)
-{
-	return ctx && (userfaultfd_features(ctx) & UFFD_FEATURE_RWP_ASYNC);
-}
-
 /*
- * Async modes are a property of the context, but they are cached in the
+ * Async resolution is a property of the context, but it is cached in the
  * per-VMA mode so that the fault paths don't have to chase the context.
- * Kept up to date by userfaultfd_set_ctx() and by UFFDIO_SET_MODE.
+ * Folded in when a VMA is registered and refreshed by UFFDIO_SET_MODE.
  */
 static unsigned int uffd_ctx_async_modes(struct userfaultfd_ctx *ctx)
 {
-	unsigned int mode = 0;
+	unsigned int features, mode = 0;
 
-	if (userfaultfd_wp_async_ctx(ctx))
+	if (!ctx)
+		return 0;
+
+	features = userfaultfd_features(ctx);
+	if (features & UFFD_FEATURE_WP_ASYNC)
 		mode |= UFFD_MODE_WP_ASYNC;
-	if (userfaultfd_rwp_async_ctx(ctx))
+	if (features & UFFD_FEATURE_RWP_ASYNC)
 		mode |= UFFD_MODE_RWP_ASYNC;
 
 	return mode;
 }
 
-static bool vma_can_userfault(struct vm_area_struct *vma, unsigned int mode,
-		       bool wp_async)
+static bool vma_can_userfault(struct vm_area_struct *vma, unsigned int mode)
 {
 	const struct vm_uffd_ops *ops = vma_uffd_ops(vma);
+	const bool wp_async = mode & UFFD_MODE_WP_ASYNC;
 
-	/* only the registration modes matter here */
+	/* only the registration modes matter from here on */
 	mode &= UFFD_MODE_ALL;
 
 	if (vma->vm_flags & (VM_DROPPABLE | VM_SHADOW_STACK))
@@ -2249,8 +2243,8 @@ static bool vma_can_userfault(struct vm_area_struct *vma, unsigned int mode,
 		return false;
 
 	/*
-	 * If WP is the only mode enabled and context is wp async, allow any
-	 * memory type.
+	 * If WP is the only registration mode and the context resolves WP
+	 * faults asynchronously, allow any memory type.
 	 */
 	if (wp_async && (mode == UFFD_MODE_WP))
 		return true;
@@ -2274,12 +2268,7 @@ static void userfaultfd_set_ctx(struct vm_area_struct *vma,
 				struct userfaultfd_ctx *ctx,
 				unsigned int mode)
 {
-	bool uffd_wp_changed;
-
-	if (mode)
-		mode |= uffd_ctx_async_modes(ctx);
-
-	uffd_wp_changed = (uffd_mode(vma) ^ mode) & UFFD_MODE_WP;
+	const bool uffd_wp_changed = (uffd_mode(vma) ^ mode) & UFFD_MODE_WP;
 
 	vma_start_write(vma);
 
@@ -2362,15 +2351,12 @@ static struct vm_area_struct *userfaultfd_clear_vma(struct vma_iterator *vmi,
 static int userfaultfd_register_range(struct userfaultfd_ctx *ctx,
 			       struct vm_area_struct *vma,
 			       unsigned int mode,
-			       unsigned long start, unsigned long end,
-			       bool wp_async)
+			       unsigned long start, unsigned long end)
 {
 	VMA_ITERATOR(vmi, ctx->mm, start);
 	struct vm_area_struct *prev = vma_prev(&vmi);
 	unsigned long vma_end;
 	vma_flags_t new_vma_flags;
-
-	mode |= uffd_ctx_async_modes(ctx);
 
 	if (vma->vm_start < start)
 		prev = vma;
@@ -2378,7 +2364,7 @@ static int userfaultfd_register_range(struct userfaultfd_ctx *ctx,
 	for_each_vma_range(vmi, vma, end) {
 		cond_resched();
 
-		VM_WARN_ON_ONCE(!vma_can_userfault(vma, mode, wp_async));
+		VM_WARN_ON_ONCE(!vma_can_userfault(vma, mode));
 		VM_WARN_ON_ONCE(vma->vm_uffd_state.ctx &&
 				vma->vm_uffd_state.ctx != ctx);
 		VM_WARN_ON_ONCE(!vma_test(vma, VMA_MAYWRITE_BIT));
@@ -3760,7 +3746,6 @@ static int userfaultfd_register(struct userfaultfd_ctx *ctx,
 	bool basic_ioctls;
 	unsigned long start, end;
 	struct vma_iterator vmi;
-	bool wp_async = userfaultfd_wp_async_ctx(ctx);
 
 	user_uffdio_register = (struct uffdio_register __user *) arg;
 
@@ -3807,6 +3792,12 @@ static int userfaultfd_register(struct userfaultfd_ctx *ctx,
 		mode |= UFFD_MODE_MINOR;
 	}
 
+	/*
+	 * Cache the context's async modes in the VMA mode, so that the fault
+	 * paths can test them without dereferencing the context.
+	 */
+	mode |= uffd_ctx_async_modes(ctx);
+
 	ret = validate_range(mm, uffdio_register.range.start,
 			     uffdio_register.range.len);
 	if (ret)
@@ -3851,7 +3842,7 @@ static int userfaultfd_register(struct userfaultfd_ctx *ctx,
 
 		/* check not compatible vmas */
 		ret = -EINVAL;
-		if (!vma_can_userfault(cur, mode, wp_async))
+		if (!vma_can_userfault(cur, mode))
 			goto out_unlock;
 
 		/*
@@ -3925,8 +3916,7 @@ static int userfaultfd_register(struct userfaultfd_ctx *ctx,
 	} for_each_vma_range(vmi, cur, end);
 	VM_WARN_ON_ONCE(!found);
 
-	ret = userfaultfd_register_range(ctx, vma, mode, start, end,
-					 wp_async);
+	ret = userfaultfd_register_range(ctx, vma, mode, start, end);
 
 out_unlock:
 	mmap_write_unlock(mm);
@@ -3975,7 +3965,6 @@ static int userfaultfd_unregister(struct userfaultfd_ctx *ctx,
 	unsigned long start, end, vma_end;
 	const void __user *buf = (void __user *)arg;
 	struct vma_iterator vmi;
-	bool wp_async = userfaultfd_wp_async_ctx(ctx);
 
 	ret = -EFAULT;
 	if (copy_from_user(&uffdio_unregister, buf, sizeof(uffdio_unregister)))
@@ -4037,7 +4026,7 @@ static int userfaultfd_unregister(struct userfaultfd_ctx *ctx,
 		 * provides for more strict behavior to notice
 		 * unregistration errors.
 		 */
-		if (!vma_can_userfault(cur, uffd_mode(cur), wp_async))
+		if (!vma_can_userfault(cur, uffd_mode(cur)))
 			goto out_unlock;
 
 		found = true;
@@ -4058,8 +4047,7 @@ static int userfaultfd_unregister(struct userfaultfd_ctx *ctx,
 			goto skip;
 
 		VM_WARN_ON_ONCE(vma->vm_uffd_state.ctx != ctx);
-		VM_WARN_ON_ONCE(!vma_can_userfault(vma, uffd_mode(vma),
-						   wp_async));
+		VM_WARN_ON_ONCE(!vma_can_userfault(vma, uffd_mode(vma)));
 		VM_WARN_ON_ONCE(!(vma->vm_flags & VM_MAYWRITE));
 
 		if (vma->vm_start > start)
