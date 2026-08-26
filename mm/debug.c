@@ -14,6 +14,7 @@
 #include <linux/migrate.h>
 #include <linux/page_owner.h>
 #include <linux/ctype.h>
+#include <linux/userfaultfd_k.h>
 
 #include "internal.h"
 #include <trace/events/migrate.h>
@@ -152,6 +153,38 @@ EXPORT_SYMBOL(dump_page);
 
 #ifdef CONFIG_DEBUG_VM
 
+#ifdef CONFIG_USERFAULTFD
+static const char *uffd_state_string(char *buf, size_t size,
+				     const struct vm_uffd_state *state)
+{
+	scnprintf(buf, size, "ctx %px", state->ctx);
+
+	return buf;
+}
+
+static void dump_vma_uffd_state(const struct vm_area_struct *vma)
+{
+	char buf[64];
+
+	if (!userfaultfd_armed(vma))
+		return;
+
+	pr_emerg("uffd: %s\n",
+		 uffd_state_string(buf, sizeof(buf), &vma->vm_uffd_state));
+}
+
+static void dump_vmg_uffd_state(const struct vma_merge_struct *vmg)
+{
+	char buf[64];
+
+	pr_warn("uffd: %s\n",
+		uffd_state_string(buf, sizeof(buf), &vmg->uffd_ctx));
+}
+#else /* CONFIG_USERFAULTFD */
+static inline void dump_vma_uffd_state(const struct vm_area_struct *vma) {}
+static inline void dump_vmg_uffd_state(const struct vma_merge_struct *vmg) {}
+#endif /* CONFIG_USERFAULTFD */
+
 void dump_vma(const struct vm_area_struct *vma)
 {
 	pr_emerg("vma %px start %px end %px mm %px\n"
@@ -169,6 +202,8 @@ void dump_vma(const struct vm_area_struct *vma)
 		refcount_read(&vma->vm_refcnt),
 #endif
 		vma->vm_flags, &vma->vm_flags);
+
+	dump_vma_uffd_state(vma);
 }
 EXPORT_SYMBOL(dump_vma);
 
@@ -247,7 +282,6 @@ void dump_vmg(const struct vma_merge_struct *vmg, const char *reason)
 		"prev %px middle %px next %px target %px\n"
 		"start %lx end %lx flags %lx\n"
 		"file %px anon_vma %px policy %px\n"
-		"uffd_ctx %px\n"
 		"anon_name %px\n"
 		"state %x\n"
 		"just_expand %d\n"
@@ -259,16 +293,13 @@ void dump_vmg(const struct vma_merge_struct *vmg, const char *reason)
 		vmg->prev, vmg->middle, vmg->next, vmg->target,
 		vmg->start, vmg->end, vmg->vm_flags,
 		vmg->file, vmg->anon_vma, vmg->policy,
-#ifdef CONFIG_USERFAULTFD
-		vmg->uffd_ctx.ctx,
-#else
-		(void *)0,
-#endif
 		vmg->anon_name,
 		(int)vmg->state,
 		vmg->just_expand,
 		vmg->__adjust_middle_start, vmg->__adjust_next_start,
 		vmg->__remove_middle, vmg->__remove_next);
+
+	dump_vmg_uffd_state(vmg);
 
 	if (vmg->mm) {
 		pr_warn("vmg %px mm:\n", vmg);
