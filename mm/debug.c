@@ -180,7 +180,7 @@ static const char *uffd_mode_string(char *buf, size_t size, unsigned int mode)
 static const char *uffd_state_string(char *buf, size_t size,
 				     const struct vm_uffd_state *state)
 {
-	char mode_buf[32];
+	char mode_buf[48];
 
 	scnprintf(buf, size, "ctx %px mode %#x(%s)", state->ctx, state->mode,
 		  uffd_mode_string(mode_buf, sizeof(mode_buf), state->mode));
@@ -190,7 +190,7 @@ static const char *uffd_state_string(char *buf, size_t size,
 
 static void dump_vma_uffd_state(const struct vm_area_struct *vma)
 {
-	char buf[64];
+	char buf[96];
 
 	if (!userfaultfd_armed(vma))
 		return;
@@ -201,7 +201,7 @@ static void dump_vma_uffd_state(const struct vm_area_struct *vma)
 
 static void dump_vmg_uffd_state(const struct vma_merge_struct *vmg)
 {
-	char buf[64];
+	char buf[96];
 
 	pr_warn("uffd: %s\n",
 		uffd_state_string(buf, sizeof(buf), &vmg->uffd_ctx));

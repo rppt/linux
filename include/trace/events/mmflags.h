@@ -230,7 +230,9 @@ IF_HAVE_VM_DROPPABLE(VM_DROPPABLE,	"droppable"	)		\
 	{UFFD_MODE_MISSING,		"missing"	},		\
 	{UFFD_MODE_MINOR,		"minor"		},		\
 	{UFFD_MODE_RWP,			"rwp"		},		\
-	{UFFD_MODE_WP,			"wp"		}
+	{UFFD_MODE_WP,			"wp"		},		\
+	{UFFD_MODE_WP_ASYNC,		"wp_async"	},		\
+	{UFFD_MODE_RWP_ASYNC,		"rwp_async"	}
 
 #define show_uffd_modes(mode)						\
 	(mode) ? __print_flags(mode, "|",				\

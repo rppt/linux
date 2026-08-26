@@ -32,13 +32,24 @@ enum uf_reason {
 #include <asm-generic/pgtable_uffd.h>
 #include <linux/hugetlb_inline.h>
 
-/* Per-VMA uffd modes */
+/* Per-VMA uffd registration modes */
 #define UFFD_MODE_MISSING	BIT(0)
 #define UFFD_MODE_MINOR		BIT(1)
 #define UFFD_MODE_RWP		BIT(2)
 #define UFFD_MODE_WP		BIT(3)
 #define UFFD_MODE_ALL		(UFFD_MODE_MISSING | UFFD_MODE_MINOR | \
 				 UFFD_MODE_RWP | UFFD_MODE_WP)
+
+/*
+ * Async resolution of write protection faults. These are not registration
+ * modes: they mirror the UFFD_FEATURE_{WP,RWP}_ASYNC features of the context
+ * the VMA is registered with, so that the fault paths can test them without
+ * dereferencing the context. They are maintained by userfaultfd_set_ctx()
+ * and by UFFDIO_SET_MODE.
+ */
+#define UFFD_MODE_WP_ASYNC	BIT(4)
+#define UFFD_MODE_RWP_ASYNC	BIT(5)
+#define UFFD_MODE_ASYNC		(UFFD_MODE_WP_ASYNC | UFFD_MODE_RWP_ASYNC)
 
 /*
  * CAREFUL: Check include/uapi/asm-generic/fcntl.h when defining
@@ -223,6 +234,23 @@ static inline bool userfaultfd_protected(const struct vm_area_struct *vma)
 }
 
 /*
+ * Write protection faults are resolved by the kernel rather than reported to
+ * userspace. Only meaningful for VMAs registered in the matching mode, which
+ * is what all the callers are gated on.
+ */
+static inline bool userfaultfd_wp_async(const struct vm_area_struct *vma)
+{
+	return vma_test(vma, VMA_UFFD_BIT) &&
+	       (uffd_mode(vma) & UFFD_MODE_WP_ASYNC);
+}
+
+static inline bool userfaultfd_rwp_async(const struct vm_area_struct *vma)
+{
+	return vma_test(vma, VMA_UFFD_BIT) &&
+	       (uffd_mode(vma) & UFFD_MODE_RWP_ASYNC);
+}
+
+/*
  * Never enable huge pmd sharing on some uffd registered vmas:
  *
  * - VM_UFFD_WP and VM_UFFD_RWP VMAs, because the write protect / access
@@ -312,8 +340,6 @@ extern int userfaultfd_unmap_prep(struct vm_area_struct *vma,
 extern void userfaultfd_unmap_complete(struct mm_struct *mm,
 				       struct list_head *uf);
 extern bool userfaultfd_wp_unpopulated(const struct vm_area_struct *vma);
-extern bool userfaultfd_wp_async(const struct vm_area_struct *vma);
-extern bool userfaultfd_rwp_async(const struct vm_area_struct *vma);
 
 static inline bool userfaultfd_wp_use_markers(const struct vm_area_struct *vma)
 {

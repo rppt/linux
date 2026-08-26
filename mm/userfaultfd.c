@@ -2197,10 +2197,50 @@ out:
 	return moved ? moved : err;
 }
 
+/*
+ * UFFDIO_SET_MODE updates ctx->features under mmap_write_lock with
+ * WRITE_ONCE; readers that run outside mmap_read_lock or the per-VMA
+ * lock (poll/read_iter/ioctl, fdinfo) must pair with READ_ONCE.
+ */
+static unsigned int userfaultfd_features(struct userfaultfd_ctx *ctx)
+{
+	return READ_ONCE(ctx->features);
+}
+
+static bool userfaultfd_wp_async_ctx(struct userfaultfd_ctx *ctx)
+{
+	return ctx && (userfaultfd_features(ctx) & UFFD_FEATURE_WP_ASYNC);
+}
+
+static bool userfaultfd_rwp_async_ctx(struct userfaultfd_ctx *ctx)
+{
+	return ctx && (userfaultfd_features(ctx) & UFFD_FEATURE_RWP_ASYNC);
+}
+
+/*
+ * Async modes are a property of the context, but they are cached in the
+ * per-VMA mode so that the fault paths don't have to chase the context.
+ * Kept up to date by userfaultfd_set_ctx() and by UFFDIO_SET_MODE.
+ */
+static unsigned int uffd_ctx_async_modes(struct userfaultfd_ctx *ctx)
+{
+	unsigned int mode = 0;
+
+	if (userfaultfd_wp_async_ctx(ctx))
+		mode |= UFFD_MODE_WP_ASYNC;
+	if (userfaultfd_rwp_async_ctx(ctx))
+		mode |= UFFD_MODE_RWP_ASYNC;
+
+	return mode;
+}
+
 static bool vma_can_userfault(struct vm_area_struct *vma, unsigned int mode,
 		       bool wp_async)
 {
 	const struct vm_uffd_ops *ops = vma_uffd_ops(vma);
+
+	/* only the registration modes matter here */
+	mode &= UFFD_MODE_ALL;
 
 	if (vma->vm_flags & (VM_DROPPABLE | VM_SHADOW_STACK))
 		return false;
@@ -2234,7 +2274,12 @@ static void userfaultfd_set_ctx(struct vm_area_struct *vma,
 				struct userfaultfd_ctx *ctx,
 				unsigned int mode)
 {
-	const bool uffd_wp_changed = (uffd_mode(vma) ^ mode) & UFFD_MODE_WP;
+	bool uffd_wp_changed;
+
+	if (mode)
+		mode |= uffd_ctx_async_modes(ctx);
+
+	uffd_wp_changed = (uffd_mode(vma) ^ mode) & UFFD_MODE_WP;
 
 	vma_start_write(vma);
 
@@ -2243,7 +2288,7 @@ static void userfaultfd_set_ctx(struct vm_area_struct *vma,
 		.mode = mode,
 	};
 
-	if (mode)
+	if (mode & UFFD_MODE_ALL)
 		vma_set_flags(vma, VMA_UFFD_BIT);
 	else
 		vma_clear_flags(vma, VMA_UFFD_BIT);
@@ -2324,6 +2369,8 @@ static int userfaultfd_register_range(struct userfaultfd_ctx *ctx,
 	struct vm_area_struct *prev = vma_prev(&vmi);
 	unsigned long vma_end;
 	vma_flags_t new_vma_flags;
+
+	mode |= uffd_ctx_async_modes(ctx);
 
 	if (vma->vm_start < start)
 		prev = vma;
@@ -2485,29 +2532,9 @@ struct userfaultfd_wake_range {
 /* internal indication that UFFD_API ioctl was successfully executed */
 #define UFFD_FEATURE_INITIALIZED		(1u << 31)
 
-/*
- * UFFDIO_SET_MODE updates ctx->features under mmap_write_lock with
- * WRITE_ONCE; readers that run outside mmap_read_lock or the per-VMA
- * lock (poll/read_iter/ioctl, fdinfo) must pair with READ_ONCE.
- */
-static unsigned int userfaultfd_features(struct userfaultfd_ctx *ctx)
-{
-	return READ_ONCE(ctx->features);
-}
-
 static bool userfaultfd_is_initialized(struct userfaultfd_ctx *ctx)
 {
 	return userfaultfd_features(ctx) & UFFD_FEATURE_INITIALIZED;
-}
-
-static bool userfaultfd_wp_async_ctx(struct userfaultfd_ctx *ctx)
-{
-	return ctx && (userfaultfd_features(ctx) & UFFD_FEATURE_WP_ASYNC);
-}
-
-static bool userfaultfd_rwp_async_ctx(struct userfaultfd_ctx *ctx)
-{
-	return ctx && (userfaultfd_features(ctx) & UFFD_FEATURE_RWP_ASYNC);
 }
 
 /*
@@ -4377,33 +4404,46 @@ static int userfaultfd_set_mode(struct userfaultfd_ctx *ctx,
 		return -ESRCH;
 
 	/*
-	 * Drain in-flight faults before flipping features. mmap_write_lock()
-	 * blocks new mmap_read_lock() callers, but per-VMA locked faults
-	 * (lock_vma_under_rcu() + FAULT_FLAG_VMA_LOCK) that acquired before
-	 * this point keep running. Calling vma_start_write() on each UFFD-
-	 * armed VMA waits for those readers to drop, so no in-flight fault
-	 * can observe the old features after mmap_write_unlock().
+	 * Flip the features and refresh the cached per-VMA async modes.
+	 * mmap_write_lock() blocks new mmap_read_lock() callers, but per-VMA
+	 * locked faults (lock_vma_under_rcu() + FAULT_FLAG_VMA_LOCK) that
+	 * acquired before this point keep running. Calling vma_start_write()
+	 * on each UFFD-armed VMA waits for those readers to drop, so no
+	 * in-flight fault can observe the old state after
+	 * mmap_write_unlock().
 	 */
 	mmap_write_lock(mm);
-	{
-		struct vm_area_struct *vma;
-		VMA_ITERATOR(vmi, mm, 0);
-
-		for_each_vma(vmi, vma) {
-			if (vma->vm_uffd_state.ctx == ctx)
-				vma_start_write(vma);
-		}
-	}
 	/*
 	 * Single WRITE_ONCE so lockless readers (fdinfo, poll/read_iter
 	 * via userfaultfd_is_initialized(), and the userfaultfd_features()
 	 * helper used elsewhere) can't observe a mid-RMW intermediate
 	 * value. Hot-path readers already serialise through the mmap lock
-	 * + vma_start_write() drain above, so their load doesn't need an
+	 * + vma_start_write() drain below, so their load doesn't need an
 	 * annotation.
 	 */
 	WRITE_ONCE(ctx->features,
 		   (ctx->features | mode.enable) & ~mode.disable);
+	{
+		unsigned int async_modes = uffd_ctx_async_modes(ctx);
+		struct vm_area_struct *vma;
+		VMA_ITERATOR(vmi, mm, 0);
+
+		/*
+		 * The async modes are cached in the per-VMA uffd mode, so
+		 * refresh every VMA registered with this context. All such
+		 * VMAs live in ctx->mm: fork either resets the state or
+		 * gives the child a context of its own (dup_userfaultfd()).
+		 * Keeping them all in sync also keeps them mergeable.
+		 */
+		for_each_vma(vmi, vma) {
+			if (vma->vm_uffd_state.ctx != ctx)
+				continue;
+
+			vma_start_write(vma);
+			vma->vm_uffd_state.mode &= ~UFFD_MODE_ASYNC;
+			vma->vm_uffd_state.mode |= async_modes;
+		}
+	}
 	mmap_write_unlock(mm);
 
 	/*
@@ -4541,16 +4581,6 @@ static inline int userfaultfd_poison(struct userfaultfd_ctx *ctx, unsigned long 
 
 out:
 	return ret;
-}
-
-bool userfaultfd_wp_async(const struct vm_area_struct *vma)
-{
-	return userfaultfd_wp_async_ctx(vma->vm_uffd_state.ctx);
-}
-
-bool userfaultfd_rwp_async(const struct vm_area_struct *vma)
-{
-	return userfaultfd_rwp_async_ctx(vma->vm_uffd_state.ctx);
 }
 
 static inline unsigned int uffd_ctx_features(__u64 user_features)
