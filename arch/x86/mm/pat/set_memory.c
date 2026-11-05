@@ -80,7 +80,7 @@ static DEFINE_SPINLOCK(cpa_lock);
 #define CPA_REQ_NO_CHECK_ALIAS	0x02 /* Do not search for aliases */
 #define CPA_REQ_COLLAPSE	0x04 /* try to collapse large pages */
 #define CPA_REQ_SPLIT		0x08 /* split large pages */
-#define CPA_REQ_DEBUG_PAGEALLOC	0x10
+#define CPA_REQ_ATOMIC		0x10 /* no locking, no sleeping, no split */
 
 /* cpa_data::state */
 #define CPA_ST_FLUSHTLB		0x01
@@ -1283,6 +1283,9 @@ static int split_large_page(struct cpa_data *cpa, struct cpa_leaf *leaf)
 	void *table;
 	int ret;
 
+	if (WARN_ON_ONCE(cpa->flags & CPA_REQ_ATOMIC))
+		return -EINVAL;
+
 	spin_unlock(&cpa_lock);
 	if (cpa->state & CPA_ST_INIT_MM_LOCKED)
 		mmap_read_unlock(&init_mm);
@@ -2131,26 +2134,10 @@ static int change_page_attr(struct cpa_data *cpa)
 		return ret;
 
 	/*
-	 * DEBUG_PAGEALLOC is special; it is called from any context the
-	 * page-allocator is, which violates the normal cpa_lock locking
-	 * rules.
-	 *
-	 * However, since it is part of the page-allocator, things are still
-	 * properly serialized by the page-allocator locking and the fact that
-	 * when a page is owned by the page-allocator, it isn't owned by
-	 * anybody else. That is, you *SHOULD NOT* be calling cpa() on memory
-	 * that isn't allocated.
-	 *
-	 * Additionally, DEBUG_PAGEALLOC ensures (per probe_page_size_mask())
-	 * that the kernel mapping is 4k pages, therefore there are no large
-	 * pages to split/collapse.
-	 *
-	 * Furthermore, the page-allocator strictly manages pages that
-	 * *exist*, avoiding pgd_lock.
-	 *
-	 * Therefore, it is safe to not take cpa_lock.
+	 * A CPA_REQ_ATOMIC caller owns the memory it changes, so nothing else
+	 * changes the same page table entries concurrently.
 	 */
-	if (debug_pagealloc_enabled() && (cpa->flags & CPA_REQ_DEBUG_PAGEALLOC))
+	if (cpa->flags & CPA_REQ_ATOMIC)
 		lock = false;
 
 	while (rempages) {
@@ -2822,9 +2809,9 @@ void __kernel_map_pages(struct page *page, int numpages, int enable)
 	 * and hence no memory allocations during large page split.
 	 */
 	if (enable)
-		__set_pages_p(page, numpages, CPA_REQ_DEBUG_PAGEALLOC);
+		__set_pages_p(page, numpages, CPA_REQ_ATOMIC);
 	else
-		__set_pages_np(page, numpages, CPA_REQ_DEBUG_PAGEALLOC);
+		__set_pages_np(page, numpages, CPA_REQ_ATOMIC);
 
 	/*
 	 * We should perform an IPI and flush all tlbs, but that can
