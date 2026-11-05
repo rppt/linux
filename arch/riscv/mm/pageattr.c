@@ -6,6 +6,7 @@
 #include <linux/pageattr.h>
 #include <linux/pgtable.h>
 #include <linux/vmalloc.h>
+#include <linux/cacheflush.h>
 #include <asm/tlbflush.h>
 #include <asm/bitops.h>
 #include <asm/set_memory.h>
@@ -73,6 +74,16 @@ int arch_cpa_process_alias(struct cpa_data *cpa)
 
 	return cpa_change_alias(cpa, &alias_cpa);
 }
+
+static void set_direct_map_valid(unsigned long addr, int numpages)
+{
+	mark_new_valid_map();
+}
+#else
+static void set_direct_map_valid(unsigned long addr, int numpages)
+{
+	flush_tlb_kernel_range(addr, addr + numpages * PAGE_SIZE);
+}
 #endif	/* CONFIG_64BIT */
 
 static int __set_memory(unsigned long addr, int numpages, pgprot_t set_mask,
@@ -86,6 +97,20 @@ static int __set_memory(unsigned long addr, int numpages, pgprot_t set_mask,
 	};
 
 	return set_memory(&cpa);
+}
+
+static int __set_direct_map(struct page *page, int numpages, pgprot_t set_mask,
+			    pgprot_t clear_mask)
+{
+	struct cpa_data cpa = {
+		.addr = (unsigned long)page_address(page),
+		.numpages = numpages,
+		.mask_set = set_mask,
+		.mask_clr = clear_mask,
+		.flags = CPA_REQ_NO_CHECK_ALIAS,
+	};
+
+	return set_memory_noflush(&cpa);
 }
 int set_memory_rw_nx(unsigned long addr, int numpages)
 {
@@ -117,14 +142,19 @@ int set_memory_nx(unsigned long addr, int numpages)
 
 int set_direct_map_invalid_noflush(struct page *page, unsigned int nr)
 {
-	return __set_memory((unsigned long)page_address(page), nr,
-			    __pgprot(0), __pgprot(_PAGE_PRESENT));
+	return __set_direct_map(page, nr, __pgprot(0), __pgprot(_PAGE_PRESENT));
 }
 
 int set_direct_map_default_noflush(struct page *page, unsigned int nr)
 {
-	return __set_memory((unsigned long)page_address(page), nr,
-			    PAGE_KERNEL, __pgprot(_PAGE_EXEC));
+	int ret;
+
+	ret = __set_direct_map(page, nr, PAGE_KERNEL, __pgprot(_PAGE_EXEC));
+	if (ret)
+		return ret;
+
+	set_direct_map_valid((unsigned long)page_address(page), nr);
+	return 0;
 }
 
 #ifdef CONFIG_DEBUG_PAGEALLOC
