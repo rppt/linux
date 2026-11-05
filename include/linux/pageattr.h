@@ -36,10 +36,11 @@ struct cpa_data {
 
 /**
  * struct cpa_leaf - a mapping found by the lookup
- * @kpte: the page table entry
+ * @kpte: the page table entry, the first one of a group of entries
  * @level: the level of @kpte
  * @addr: the first virtual address that @kpte maps
- * @size: the size of the mapping
+ * @size: the size of the mapping: the size of the level, or of a group of
+ *	entries that the architecture treats as one mapping
  * @pfn: the first pfn that @kpte maps
  * @prot: the protection of the mapping in the architecture's PTE format, as
  *	decoded by arch_cpa_decode_leaf()
@@ -132,7 +133,8 @@ void cpa_report_meminfo(struct seq_file *m, unsigned long levels);
  * arch_cpa_decode_leaf() - decode a page table entry
  * @leaf: the mapping to decode
  *
- * Fill @leaf->pfn and @leaf->prot from the entry @leaf->kpte at @leaf->level.
+ * Fill @leaf->pfn and @leaf->prot from the entry @leaf->kpte at @leaf->level
+ * and extend @leaf to the group of entries the entry belongs to.
  */
 void arch_cpa_decode_leaf(struct cpa_leaf *leaf);
 
@@ -141,7 +143,8 @@ void arch_cpa_decode_leaf(struct cpa_leaf *leaf);
  * @leaf: the mapping to change
  * @prot: the new protection
  *
- * Store the entry of @leaf with @prot without flushing the TLB.
+ * Store the entry, or every entry of the group, of @leaf with @prot without
+ * flushing the TLB.
  */
 void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot);
 
@@ -175,11 +178,13 @@ static inline pgprot_t arch_cpa_new_prot(struct cpa_data *cpa,
  * arch_cpa_split_leaf() - split a large page
  * @cpa: the request
  * @leaf: the large page
- * @table: the page table from arch_cpa_alloc_pgtable()
+ * @table: the page table from arch_cpa_alloc_pgtable(), NULL for a group of
+ *	entries
  *
  * Replace @leaf with @table, filled with entries that map the same memory
  * with the same protection, so that no CPU keeps using a translation of the
- * old size afterwards.
+ * old size afterwards. A group of entries is split by making every entry a
+ * mapping of its own.
  *
  * Return: 0 on success, -errno on failure.
  */
