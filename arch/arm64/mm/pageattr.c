@@ -8,82 +8,13 @@
 #include <linux/mem_encrypt.h>
 #include <linux/sched.h>
 #include <linux/vmalloc.h>
-#include <linux/pagewalk.h>
+#include <linux/pageattr.h>
 
 #include <asm/cacheflush.h>
 #include <asm/pgtable-prot.h>
 #include <asm/set_memory.h>
 #include <asm/tlbflush.h>
 #include <asm/kfence.h>
-
-struct page_change_data {
-	pgprot_t set_mask;
-	pgprot_t clear_mask;
-};
-
-static ptval_t set_pageattr_masks(ptval_t val, struct mm_walk *walk)
-{
-	struct page_change_data *masks = walk->private;
-
-	/*
-	 * Some users clear and set bits which alias each other (e.g. PTE_NG and
-	 * PTE_PRESENT_INVALID). It is therefore important that we always clear
-	 * first then set.
-	 */
-	val &= ~(pgprot_val(masks->clear_mask));
-	val |= (pgprot_val(masks->set_mask));
-
-	return val;
-}
-
-static int pageattr_pud_entry(pud_t *pud, unsigned long addr,
-			      unsigned long next, struct mm_walk *walk)
-{
-	pud_t val = pudp_get(pud);
-
-	if (pud_leaf(val)) {
-		if (WARN_ON_ONCE((next - addr) != PUD_SIZE))
-			return -EINVAL;
-		val = __pud(set_pageattr_masks(pud_val(val), walk));
-		set_pud(pud, val);
-		walk->action = ACTION_CONTINUE;
-	}
-
-	return 0;
-}
-
-static int pageattr_pmd_entry(pmd_t *pmd, unsigned long addr,
-			      unsigned long next, struct mm_walk *walk)
-{
-	pmd_t val = pmdp_get(pmd);
-
-	if (pmd_leaf(val)) {
-		if (WARN_ON_ONCE((next - addr) != PMD_SIZE))
-			return -EINVAL;
-		val = __pmd(set_pageattr_masks(pmd_val(val), walk));
-		set_pmd(pmd, val);
-		walk->action = ACTION_CONTINUE;
-	}
-
-	return 0;
-}
-
-static int pageattr_pte_entry(pte_t *pte, unsigned long addr,
-			      unsigned long next, struct mm_walk *walk)
-{
-	pte_t val = __ptep_get(pte);
-
-	val = __pte(set_pageattr_masks(pte_val(val), walk));
-	__set_pte(pte, val);
-
-	return 0;
-}
-
-static const struct mm_walk_ops pageattr_ops = {
-	.pud_entry	= pageattr_pud_entry,
-	.pmd_entry	= pageattr_pmd_entry,
-	.pte_entry	= pageattr_pte_entry,
-};
 
 bool rodata_full __ro_after_init = true;
 
@@ -102,29 +33,153 @@ bool can_set_direct_map(void)
 		arm64_kfence_can_set_direct_map() || is_realm_world();
 }
 
-static int update_range_prot(unsigned long start, unsigned long size,
-			     pgprot_t set_mask, pgprot_t clear_mask)
+static unsigned int cpa_leaf_entries(struct cpa_leaf *leaf)
 {
-	struct page_change_data data;
-	int ret;
+	return leaf->size / pgtable_level_size(leaf->level);
+}
 
-	data.set_mask = set_mask;
-	data.clear_mask = clear_mask;
+void arch_cpa_decode_leaf(struct cpa_leaf *leaf)
+{
+	enum pgtable_level level = leaf->level;
+	pte_t pte = __ptep_get(leaf->kpte);
+	pteval_t prot, ns_shared;
+	unsigned int entries;
 
-	ret = split_kernel_leaf_mapping(start, start + size);
-	if (WARN_ON_ONCE(ret))
-		return ret;
-
-	lazy_mmu_mode_enable();
+	if (pte_cont(pte)) {
+		entries = level == PGTABLE_LEVEL_PTE ? CONT_PTES : CONT_PMDS;
+		leaf->kpte = PTR_ALIGN_DOWN(leaf->kpte, entries * sizeof(pte_t));
+		leaf->size *= entries;
+		leaf->addr &= ~(leaf->size - 1);
+		pte = __ptep_get(leaf->kpte);
+	}
 
 	/*
-	 * The caller must ensure that the range we are operating on does not
-	 * partially overlap a block mapping, or a cont mapping. Any such case
-	 * must be eliminated by splitting the mapping.
+	 * The NS shared bit of a Realm is an address bit that selects the
+	 * unprotected alias of the same memory.
 	 */
-	ret = walk_kernel_page_table_range_lockless(start, start + size,
-						    &pageattr_ops, NULL, &data);
+	ns_shared = pte_val(pte) & PROT_NS_SHARED;
+	pte = __pte(pte_val(pte) & ~ns_shared);
+
+	switch (level) {
+	case PGTABLE_LEVEL_PTE:
+		leaf->pfn = pte_pfn(pte);
+		break;
+	case PGTABLE_LEVEL_PMD:
+		leaf->pfn = pmd_pfn(pte_pmd(pte));
+		break;
+	default:
+		leaf->pfn = pud_pfn(pte_pud(pte));
+		break;
+	}
+
+	prot = pgprot_val(pte_pgprot(pte)) | ns_shared;
+	leaf->prot = __pgprot((prot & ~PTE_TYPE_MASK) | (prot & PTE_VALID));
+}
+
+void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot)
+{
+	enum pgtable_level level = leaf->level;
+	pteval_t val = pgprot_val(prot);
+	unsigned long pfn = leaf->pfn;
+	pte_t *kpte = leaf->kpte;
+	unsigned long pfninc;
+	unsigned int i;
+
+	pfninc = pgtable_level_size(level) >> PAGE_SHIFT;
+
+	if (level == PGTABLE_LEVEL_PTE)
+		val |= PTE_TYPE_PAGE & ~PTE_VALID;
+	prot = __pgprot(val);
+
+	lazy_mmu_mode_enable();
+	for (i = 0; i < cpa_leaf_entries(leaf); i++, pfn += pfninc) {
+		switch (level) {
+		case PGTABLE_LEVEL_PTE:
+			__set_pte(kpte + i, pfn_pte(pfn, prot));
+			break;
+		case PGTABLE_LEVEL_PMD:
+			set_pmd((pmd_t *)kpte + i, pfn_pmd(pfn, prot));
+			break;
+		default:
+			set_pud((pud_t *)kpte + i, pfn_pud(pfn, prot));
+			break;
+		}
+	}
 	lazy_mmu_mode_disable();
+}
+
+void arch_cpa_flush(struct cpa_data *cpa)
+{
+	/*
+	 * If the memory is being switched from present-invalid to valid without
+	 * changing any other bits then a TLBI isn't required as a non-valid
+	 * entry cannot be cached in the TLB.
+	 */
+	if (pgprot_val(cpa->mask_set) == PTE_PRESENT_VALID_KERNEL &&
+	    pgprot_val(cpa->mask_clr) == PTE_PRESENT_INVALID)
+		return;
+
+	flush_tlb_kernel_range(cpa->addr, cpa->addr + cpa->numpages * PAGE_SIZE);
+}
+
+static bool cpa_can_split(void)
+{
+	if (system_capabilities_finalized())
+		return system_supports_bbml3();
+
+	return num_online_cpus() == 1 && cpu_supports_bbml3();
+}
+
+int arch_cpa_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf, void *table)
+{
+	enum pgtable_level level = leaf->level;
+	pte_t *kpte = leaf->kpte;
+	int ret = 0;
+	pte_t pte;
+
+	pte = __ptep_get(kpte);
+
+	if (WARN_ON_ONCE(!cpa_can_split()))
+		return -EINVAL;
+
+	lazy_mmu_mode_enable();
+	if (cpa_leaf_entries(leaf) > 1) {
+		if (level == PGTABLE_LEVEL_PTE)
+			split_contpte(kpte);
+		else
+			split_contpmd((pmd_t *)kpte);
+	} else if (level == PGTABLE_LEVEL_PMD) {
+		split_pmd((pmd_t *)kpte, pte_pmd(pte), table, true);
+	} else if (level == PGTABLE_LEVEL_PUD) {
+		split_pud((pud_t *)kpte, pte_pud(pte), table, true);
+	} else {
+		ret = -EINVAL;
+	}
+	lazy_mmu_mode_disable();
+
+	return ret;
+}
+
+/*
+ * If we are manipulating read-only permissions, apply the same
+ * change to the linear mapping of the pages that back this VM area.
+ */
+int arch_cpa_process_alias(struct cpa_data *cpa)
+{
+	struct cpa_data alias_cpa;
+	int ret;
+
+	if (!rodata_full || !(pgprot_val(cpa->mask_set) == PTE_RDONLY ||
+			      pgprot_val(cpa->mask_clr) == PTE_RDONLY))
+		return 0;
+
+	alias_cpa = *cpa;
+	alias_cpa.addr = (unsigned long)page_address(pfn_to_page(cpa->pfn));
+
+	ret = cpa_change_alias(cpa, &alias_cpa);
+	if (alias_cpa.state & CPA_ST_FLUSHTLB)
+		flush_tlb_kernel_range(alias_cpa.addr,
+				       alias_cpa.addr + alias_cpa.numpages * PAGE_SIZE);
 
 	return ret;
 }
@@ -132,29 +187,30 @@ static int update_range_prot(unsigned long start, unsigned long size,
 static int __change_memory_common(unsigned long start, unsigned long size,
 				  pgprot_t set_mask, pgprot_t clear_mask)
 {
-	int ret;
+	struct cpa_data cpa = {
+		.addr = start,
+		.numpages = size >> PAGE_SHIFT,
+		.mask_set = set_mask,
+		.mask_clr = clear_mask,
+		.flags = CPA_REQ_NO_CHECK_ALIAS,
+	};
 
-	ret = update_range_prot(start, size, set_mask, clear_mask);
-
-	/*
-	 * If the memory is being switched from present-invalid to valid without
-	 * changing any other bits then a TLBI isn't required as a non-valid
-	 * entry cannot be cached in the TLB.
-	 */
-	if (pgprot_val(set_mask) != PTE_PRESENT_VALID_KERNEL ||
-	    pgprot_val(clear_mask) != PTE_PRESENT_INVALID)
-		flush_tlb_kernel_range(start, start + size);
-	return ret;
+	return set_memory(&cpa);
 }
 
 static int change_memory_common(unsigned long addr, int numpages,
 				pgprot_t set_mask, pgprot_t clear_mask)
 {
+	struct cpa_data cpa = {
+		.addr = addr,
+		.numpages = numpages,
+		.mask_set = set_mask,
+		.mask_clr = clear_mask,
+	};
 	unsigned long start = addr;
 	unsigned long size = PAGE_SIZE * numpages;
 	unsigned long end = start + size;
 	struct vm_struct *area;
-	int ret;
 
 	if (!PAGE_ALIGNED(addr)) {
 		start &= PAGE_MASK;
@@ -182,33 +238,7 @@ static int change_memory_common(unsigned long addr, int numpages,
 	    ((area->flags & (VM_ALLOC | VM_ALLOW_HUGE_VMAP)) != VM_ALLOC))
 		return -EINVAL;
 
-	if (!numpages)
-		return 0;
-
-	/*
-	 * If we are manipulating read-only permissions, apply the same
-	 * change to the linear mapping of the pages that back this VM area.
-	 */
-	if (rodata_full && (pgprot_val(set_mask) == PTE_RDONLY ||
-			    pgprot_val(clear_mask) == PTE_RDONLY)) {
-		unsigned long idx = ((unsigned long)kasan_reset_tag((void *)start) -
-				     (unsigned long)kasan_reset_tag(area->addr))
-				    >> PAGE_SHIFT;
-		for (; numpages; idx++, numpages--) {
-			ret = __change_memory_common((u64)page_address(area->pages[idx]),
-						     PAGE_SIZE, set_mask, clear_mask);
-			if (ret)
-				return ret;
-		}
-	}
-
-	/*
-	 * Get rid of potentially aliasing lazily unmapped vm areas that may
-	 * have permissions set that deviate from the ones we are setting here.
-	 */
-	vm_unmap_aliases();
-
-	return __change_memory_common(start, size, set_mask, clear_mask);
+	return set_memory(&cpa);
 }
 
 int set_memory_ro(unsigned long addr, int numpages)
@@ -241,38 +271,55 @@ int set_memory_x(unsigned long addr, int numpages)
 
 int set_memory_valid(unsigned long addr, int numpages, int enable)
 {
-	if (enable)
-		return __change_memory_common(addr, PAGE_SIZE * numpages,
-					__pgprot(PTE_PRESENT_VALID_KERNEL),
-					__pgprot(PTE_PRESENT_INVALID));
-	else
-		return __change_memory_common(addr, PAGE_SIZE * numpages,
-					__pgprot(PTE_PRESENT_INVALID),
-					__pgprot(PTE_PRESENT_VALID_KERNEL));
+	struct cpa_data cpa = {
+		.addr = addr,
+		.numpages = numpages,
+		.flags = CPA_REQ_ATOMIC | CPA_REQ_NO_CHECK_ALIAS,
+	};
+	int ret;
+
+	if (enable) {
+		cpa.mask_set = __pgprot(PTE_PRESENT_VALID_KERNEL);
+		cpa.mask_clr = __pgprot(PTE_PRESENT_INVALID);
+	} else {
+		cpa.mask_set = __pgprot(PTE_PRESENT_INVALID);
+		cpa.mask_clr = __pgprot(PTE_PRESENT_VALID_KERNEL);
+	}
+
+	ret = set_memory_noflush(&cpa);
+	arch_cpa_flush(&cpa);
+
+	return ret;
+}
+
+static int set_direct_map(struct page *page, unsigned int numpages,
+			  pgprot_t set_mask, pgprot_t clear_mask)
+{
+	struct cpa_data cpa = {
+		.addr = (unsigned long)page_address(page),
+		.numpages = numpages,
+		.mask_set = set_mask,
+		.mask_clr = clear_mask,
+		.flags = CPA_REQ_NO_CHECK_ALIAS,
+	};
+
+	if (!can_set_direct_map())
+		return 0;
+
+	return set_memory_noflush(&cpa);
 }
 
 int set_direct_map_invalid_noflush(struct page *page, unsigned int numpages)
 {
-	pgprot_t clear_mask = __pgprot(PTE_PRESENT_VALID_KERNEL);
-	pgprot_t set_mask = __pgprot(PTE_PRESENT_INVALID);
-
-	if (!can_set_direct_map())
-		return 0;
-
-	return update_range_prot((unsigned long)page_address(page),
-				 PAGE_SIZE * numpages, set_mask, clear_mask);
+	return set_direct_map(page, numpages, __pgprot(PTE_PRESENT_INVALID),
+			      __pgprot(PTE_PRESENT_VALID_KERNEL));
 }
 
 int set_direct_map_default_noflush(struct page *page, unsigned int numpages)
 {
-	pgprot_t set_mask = __pgprot(PTE_PRESENT_VALID_KERNEL | PTE_WRITE);
-	pgprot_t clear_mask = __pgprot(PTE_PRESENT_INVALID | PTE_RDONLY);
-
-	if (!can_set_direct_map())
-		return 0;
-
-	return update_range_prot((unsigned long)page_address(page),
-				 PAGE_SIZE * numpages, set_mask, clear_mask);
+	return set_direct_map(page, numpages,
+			      __pgprot(PTE_PRESENT_VALID_KERNEL | PTE_WRITE),
+			      __pgprot(PTE_PRESENT_INVALID | PTE_RDONLY));
 }
 
 int __set_memory_enc_dec(unsigned long addr, int numpages, bool encrypt)

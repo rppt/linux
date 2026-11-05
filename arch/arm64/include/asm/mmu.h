@@ -70,7 +70,10 @@ extern void create_pgd_mapping(struct mm_struct *mm, phys_addr_t phys,
 			       pgprot_t prot, bool page_mappings_only);
 extern void *fixmap_remap_fdt(phys_addr_t dt_phys, int *size, pgprot_t prot);
 extern void mark_linear_text_alias_ro(void);
-extern int split_kernel_leaf_mapping(unsigned long start, unsigned long end);
+extern void split_contpte(pte_t *ptep);
+extern void split_pmd(pmd_t *pmdp, pmd_t pmd, pte_t *ptep, bool to_cont);
+extern void split_contpmd(pmd_t *pmdp);
+extern void split_pud(pud_t *pudp, pud_t pud, pmd_t *pmdp, bool to_cont);
 extern void linear_map_maybe_split_to_ptes(void);
 
 /*
@@ -104,7 +107,6 @@ void kpti_install_ng_mappings(void);
 static inline void kpti_install_ng_mappings(void) {}
 #endif
 
-extern bool page_alloc_available;
 
 #endif	/* !__ASSEMBLER__ */
 #endif
