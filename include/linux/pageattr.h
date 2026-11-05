@@ -5,6 +5,8 @@
 #include <linux/mm.h>
 #include <linux/pgtable.h>
 
+struct seq_file;
+
 /**
  * struct cpa_data - a request to change the protection of kernel mappings
  * @addr: the virtual address of the first page
@@ -113,6 +115,11 @@ int set_memory_noflush(struct cpa_data *cpa);
  * Return: 0 on success, -errno on failure.
  */
 int set_memory(struct cpa_data *cpa);
+
+void update_direct_map_count(enum pgtable_level level, long pages);
+void split_page_count(enum pgtable_level level);
+void collapse_page_count(enum pgtable_level level);
+void cpa_report_meminfo(struct seq_file *m, unsigned long levels);
 
 /**
  * DOC: CPA architecture hooks
