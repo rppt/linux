@@ -150,54 +150,63 @@ static inline void collapse_page_count(int level) { }
 
 #ifdef CONFIG_X86_CPA_STATISTICS
 
-static unsigned long cpa_1g_checked;
-static unsigned long cpa_1g_sameprot;
-static unsigned long cpa_1g_preserved;
-static unsigned long cpa_2m_checked;
-static unsigned long cpa_2m_sameprot;
-static unsigned long cpa_2m_preserved;
-static unsigned long cpa_4k_install;
+static unsigned long cpa_checked[PGTABLE_LEVEL_NUM];
+static unsigned long cpa_sameprot[PGTABLE_LEVEL_NUM];
+static unsigned long cpa_preserved[PGTABLE_LEVEL_NUM];
 
-static inline void cpa_inc_1g_checked(void)
+static inline void cpa_inc_pxd_checked(int level)
 {
-	cpa_1g_checked++;
+	cpa_checked[level]++;
 }
 
-static inline void cpa_inc_2m_checked(void)
+static inline void cpa_inc_pte_install(void)
 {
-	cpa_2m_checked++;
+	data_race(cpa_checked[PGTABLE_LEVEL_PTE]++);
 }
 
-static inline void cpa_inc_4k_install(void)
+static inline void cpa_inc_pxd_sameprot(int level)
 {
-	data_race(cpa_4k_install++);
+	cpa_sameprot[level]++;
 }
 
-static inline void cpa_inc_lp_sameprot(int level)
+static inline void cpa_inc_pxd_preserved(int level)
 {
-	if (level == PGTABLE_LEVEL_PUD)
-		cpa_1g_sameprot++;
+	cpa_preserved[level]++;
+}
+
+static const char *cpa_size_str(enum pgtable_level level, char *buf, size_t len)
+{
+	unsigned long size = pgtable_level_size(level);
+
+	if (size >= SZ_1G)
+		snprintf(buf, len, "%luG", size >> 30);
+	else if (size >= SZ_1M)
+		snprintf(buf, len, "%luM", size >> 20);
 	else
-		cpa_2m_sameprot++;
+		snprintf(buf, len, "%luk", size >> 10);
+
+	return buf;
 }
 
-static inline void cpa_inc_lp_preserved(int level)
+static void cpastats_show_level(struct seq_file *m, enum pgtable_level level)
 {
-	if (level == PGTABLE_LEVEL_PUD)
-		cpa_1g_preserved++;
-	else
-		cpa_2m_preserved++;
+	char sz[8];
+
+	cpa_size_str(level, sz, sizeof(sz));
+	seq_printf(m, "%s pages checked:     %16lu\n", sz, cpa_checked[level]);
+	seq_printf(m, "%s pages sameprot:    %16lu\n", sz, cpa_sameprot[level]);
+	seq_printf(m, "%s pages preserved:   %16lu\n", sz, cpa_preserved[level]);
 }
 
 static int cpastats_show(struct seq_file *m, void *p)
 {
-	seq_printf(m, "1G pages checked:     %16lu\n", cpa_1g_checked);
-	seq_printf(m, "1G pages sameprot:    %16lu\n", cpa_1g_sameprot);
-	seq_printf(m, "1G pages preserved:   %16lu\n", cpa_1g_preserved);
-	seq_printf(m, "2M pages checked:     %16lu\n", cpa_2m_checked);
-	seq_printf(m, "2M pages sameprot:    %16lu\n", cpa_2m_sameprot);
-	seq_printf(m, "2M pages preserved:   %16lu\n", cpa_2m_preserved);
-	seq_printf(m, "4K pages set-checked: %16lu\n", cpa_4k_install);
+	char sz[8];
+
+	cpastats_show_level(m, PGTABLE_LEVEL_PUD);
+	cpastats_show_level(m, PGTABLE_LEVEL_PMD);
+	seq_printf(m, "%s pages set-checked: %16lu\n",
+		   cpa_size_str(PGTABLE_LEVEL_PTE, sz, sizeof(sz)),
+		   cpa_checked[PGTABLE_LEVEL_PTE]);
 	return 0;
 }
 
@@ -221,11 +230,10 @@ static int __init cpa_stats_init(void)
 }
 late_initcall(cpa_stats_init);
 #else
-static inline void cpa_inc_1g_checked(void) { }
-static inline void cpa_inc_2m_checked(void) { }
-static inline void cpa_inc_4k_install(void) { }
-static inline void cpa_inc_lp_sameprot(int level) { }
-static inline void cpa_inc_lp_preserved(int level) { }
+static inline void cpa_inc_pxd_checked(int level) { }
+static inline void cpa_inc_pte_install(void) { }
+static inline void cpa_inc_pxd_sameprot(int level) { }
+static inline void cpa_inc_pxd_preserved(int level) { }
 #endif
 
 
@@ -1107,16 +1115,10 @@ static int __should_split_large_page(struct cpa_data *cpa,
 	pgprot_t new_prot, req_prot;
 	unsigned long numpages, pfn;
 
-	switch (level) {
-	case PGTABLE_LEVEL_PMD:
-		cpa_inc_2m_checked();
-		break;
-	case PGTABLE_LEVEL_PUD:
-		cpa_inc_1g_checked();
-		break;
-	default:
+	if (level != PGTABLE_LEVEL_PMD && level != PGTABLE_LEVEL_PUD)
 		return -EINVAL;
-	}
+
+	cpa_inc_pxd_checked(level);
 
 	/*
 	 * Calculate the number of pages, which fit into this large
@@ -1144,7 +1146,7 @@ static int __should_split_large_page(struct cpa_data *cpa,
 	 * range.
 	 */
 	if (pgprot_val(req_prot) == pgprot_val(old_prot)) {
-		cpa_inc_lp_sameprot(level);
+		cpa_inc_pxd_sameprot(level);
 		return 0;
 	}
 
@@ -1172,7 +1174,7 @@ static int __should_split_large_page(struct cpa_data *cpa,
 	if (pgprot_val(req_prot) != pgprot_val(new_prot))
 		return 1;
 
-	cpa_inc_lp_preserved(level);
+	cpa_inc_pxd_preserved(level);
 	return 0;
 }
 
@@ -1914,7 +1916,7 @@ static void cpa_update_pte(struct cpa_data *cpa, struct cpa_leaf *leaf)
 	pte_t old_pte = *kpte;
 	pte_t new_pte;
 
-	cpa_inc_4k_install();
+	cpa_inc_pte_install();
 
 	/*
 	 * We need to keep the pfn from the existing PTE,
