@@ -1244,37 +1244,68 @@ __split_large_page(struct cpa_data *cpa, struct cpa_leaf *leaf, pte_t *pbase)
 	return 0;
 }
 
+static void *cpa_alloc_pgtable(struct cpa_data *cpa, struct cpa_leaf *leaf)
+{
+	enum pgtable_level level = leaf->level;
+	struct ptdesc *ptdesc;
+	bool ok;
+
+	ptdesc = pagetable_alloc(GFP_PGTABLE_KERNEL, 0);
+	if (!ptdesc)
+		return ERR_PTR(-ENOMEM);
+
+	if (level == PGTABLE_LEVEL_PMD)
+		ok = pagetable_pte_ctor(&init_mm, ptdesc);
+	else
+		ok = pagetable_pmd_ctor(&init_mm, ptdesc);
+
+	if (!ok) {
+		pagetable_free(ptdesc);
+		return ERR_PTR(-ENOMEM);
+	}
+
+	return ptdesc_address(ptdesc);
+}
+
+static void cpa_free_pgtable(void *table)
+{
+	if (!table)
+		return;
+
+	pagetable_dtor_free(virt_to_ptdesc(table));
+}
+
 static int split_large_page(struct cpa_data *cpa, struct cpa_leaf *leaf)
 {
 	unsigned long address = __cpa_addr(cpa, cpa->curpage);
 	pte_t *kpte = leaf->kpte;
 	struct cpa_leaf tmp;
-	pte_t *pte;
+	void *table;
 	int ret;
 
 	spin_unlock(&cpa_lock);
 	if (cpa->state & CPA_ST_INIT_MM_LOCKED)
 		mmap_read_unlock(&init_mm);
-	pte = pte_alloc_one_kernel(&init_mm);
+	table = cpa_alloc_pgtable(cpa, leaf);
 	if (cpa->state & CPA_ST_INIT_MM_LOCKED)
 		mmap_read_lock(&init_mm);
 	spin_lock(&cpa_lock);
-	if (!pte)
-		return -ENOMEM;
+	if (IS_ERR(table))
+		return PTR_ERR(table);
 
 	/*
 	 * Check for races, another CPU might have split this page
 	 * up for us already:
 	 */
 	if (cpa_lookup(cpa, address, &tmp) != kpte) {
-		pte_free_kernel(&init_mm, pte);
+		cpa_free_pgtable(table);
 		return 0;
 	}
 	*leaf = tmp;
 
-	ret = __split_large_page(cpa, leaf, pte);
+	ret = __split_large_page(cpa, leaf, table);
 	if (ret)
-		pte_free_kernel(&init_mm, pte);
+		cpa_free_pgtable(table);
 
 	return ret;
 }
