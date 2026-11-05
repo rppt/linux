@@ -1911,25 +1911,20 @@ static int __cpa_process_fault(struct cpa_data *cpa, unsigned long vaddr)
 static void cpa_update_pte(struct cpa_data *cpa, struct cpa_leaf *leaf)
 {
 	enum pgtable_level level = leaf->level;
+	pgprot_t old_prot = leaf->prot;
 	unsigned long pfn = leaf->pfn;
 	pte_t *kpte = leaf->kpte;
-	pte_t old_pte = *kpte;
-	pte_t new_pte;
+	pgprot_t new_prot;
 
 	cpa_inc_pte_install();
 
-	/*
-	 * We need to keep the pfn from the existing PTE,
-	 * after all we're only going to change its attributes
-	 * not the memory it points to
-	 */
-	new_pte = cpa_pte(level, pfn, cpa_new_prot(cpa, leaf));
+	new_prot = cpa_new_prot(cpa, leaf);
 	cpa->pfn = pfn;
 	/*
 	 * Do we really change anything ?
 	 */
-	if (pte_val(old_pte) != pte_val(new_pte)) {
-		set_pte_atomic(kpte, new_pte);
+	if (pgprot_val(new_prot) != pgprot_val(old_prot)) {
+		set_pte_atomic(kpte, cpa_pte(level, pfn, new_prot));
 		cpa->state |= CPA_ST_FLUSHTLB;
 	}
 	cpa->numpages = 1;
@@ -1945,14 +1940,13 @@ static void cpa_update_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 	unsigned long pfn = leaf->pfn;
 	pte_t *kpte = leaf->kpte;
 	unsigned long numpages;
-	pte_t old_pte, new_pte;
+	pgprot_t new_prot;
 
 	if (level == PGTABLE_LEVEL_PTE) {
 		cpa_update_pte(cpa, leaf);
 		return;
 	}
 
-	old_pte = *kpte;
 	numpages = (lpaddr + psize - address) >> PAGE_SHIFT;
 	cpa->pfn = pfn + ((address - lpaddr) >> PAGE_SHIFT);
 	if (numpages < cpa->numpages)
@@ -1972,11 +1966,11 @@ static void cpa_update_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 	/*
 	 * Do we really change anything ?
 	 */
-	new_pte = cpa_pte(level, pfn, cpa_new_prot(cpa, leaf));
-	if (pte_val(old_pte) == pte_val(new_pte))
+	new_prot = cpa_new_prot(cpa, leaf);
+	if (pgprot_val(new_prot) == pgprot_val(old_prot))
 		return;
 
-	__set_pmd_pte(kpte, address, new_pte);
+	__set_pmd_pte(kpte, address, cpa_pte(level, pfn, new_prot));
 	cpa->state |= CPA_ST_FLUSHTLB;
 }
 
