@@ -62,7 +62,6 @@ struct cpa_leaf {
 };
 
 enum cpa_warn {
-	CPA_CONFLICT,
 	CPA_PROTECT,
 	CPA_DETECT,
 };
@@ -87,8 +86,7 @@ static DEFINE_SPINLOCK(cpa_lock);
 #define CPA_ST_FLUSHTLB		0x01
 #define CPA_ST_FLUSH_ALL	0x02
 #define CPA_ST_ALIAS		0x04
-#define CPA_ST_STATIC_PROT	0x08
-#define CPA_ST_INIT_MM_LOCKED	0x10
+#define CPA_ST_INIT_MM_LOCKED	0x08
 
 static inline pgprot_t cachemode2pgprot(enum page_cache_mode pcm)
 {
@@ -642,7 +640,6 @@ static inline void check_conflict(int warnlvl, pgprot_t prot, pgprotval_t val,
 				  unsigned long pfn, const char *txt)
 {
 	static const char *lvltxt[] = {
-		[CPA_CONFLICT]	= "conflict",
 		[CPA_PROTECT]	= "protect",
 		[CPA_DETECT]	= "detect",
 	};
@@ -1084,11 +1081,11 @@ static int __should_split_large_page(struct cpa_data *cpa,
 {
 	unsigned long address = __cpa_addr(cpa, cpa->curpage);
 	enum pgtable_level level = leaf->level;
-	pgprot_t new_prot, req_prot, chk_prot;
 	unsigned long lpaddr = leaf->addr;
 	unsigned long old_pfn = leaf->pfn;
 	unsigned long psize = leaf->size;
 	pgprot_t old_prot = leaf->prot;
+	pgprot_t new_prot, req_prot;
 	unsigned long numpages, pfn;
 	pte_t *kpte = leaf->kpte;
 	pte_t new_pte;
@@ -1126,30 +1123,10 @@ static int __should_split_large_page(struct cpa_data *cpa,
 	numpages = psize >> PAGE_SHIFT;
 
 	/*
-	 * Sanity check that the existing mapping is correct versus the static
-	 * protections. static_protections() guards against !PRESENT, so no
-	 * extra conditional required here.
-	 */
-	chk_prot = static_protections(old_prot, lpaddr, old_pfn, numpages,
-				      psize, CPA_CONFLICT);
-
-	if (WARN_ON_ONCE(pgprot_val(chk_prot) != pgprot_val(old_prot))) {
-		/*
-		 * Split the large page and tell the split code to
-		 * enforce static protections.
-		 */
-		cpa->state |= CPA_ST_STATIC_PROT;
-		return 1;
-	}
-
-	/*
 	 * Optimization: If the requested pgprot is the same as the current
 	 * pgprot, then the large page can be preserved and no updates are
 	 * required independent of alignment and length of the requested
-	 * range. The above already established that the current pgprot is
-	 * correct, which in consequence makes the requested pgprot correct
-	 * as well if it is the same. The static protection scan below will
-	 * not come to a different conclusion.
+	 * range.
 	 */
 	if (pgprot_val(req_prot) == pgprot_val(old_prot)) {
 		cpa_inc_lp_sameprot(level);
@@ -1201,53 +1178,16 @@ static int should_split_large_page(struct cpa_data *cpa, struct cpa_leaf *leaf)
 	return __should_split_large_page(cpa, leaf);
 }
 
-static void split_set_pte(struct cpa_data *cpa, pte_t *pte, unsigned long pfn,
-			  pgprot_t ref_prot, unsigned long address,
-			  enum pgtable_level level)
-{
-	unsigned int npg = PFN_DOWN(pgtable_level_size(level));
-	pgprot_t prot;
-
-	/*
-	 * If should_split_large_page() discovered an inconsistent mapping,
-	 * remove the invalid protection in the split mapping.
-	 */
-	if (!(cpa->state & CPA_ST_STATIC_PROT))
-		goto set;
-
-	/* Hand in lpsize = 0 to enforce the protection mechanism */
-	prot = static_protections(ref_prot, address, pfn, npg, 0, CPA_PROTECT);
-
-	if (pgprot_val(prot) == pgprot_val(ref_prot))
-		goto set;
-
-	/*
-	 * If this is splitting a PMD, fix it up. PUD splits cannot be
-	 * fixed trivially as that would require to rescan the newly
-	 * installed PMD mappings after returning from split_large_page()
-	 * so an eventual further split can allocate the necessary PTE
-	 * pages. Warn for now and revisit it in case this actually
-	 * happens.
-	 */
-	if (level == PGTABLE_LEVEL_PTE)
-		ref_prot = prot;
-	else
-		pr_warn_once("CPA: Cannot fixup static protections for PUD split\n");
-set:
-	set_pte(pte, cpa_pte(level, pfn, ref_prot));
-}
-
 static int
 __split_large_page(struct cpa_data *cpa, struct cpa_leaf *leaf, pte_t *pbase)
 {
 	unsigned long address = __cpa_addr(cpa, cpa->curpage);
 	struct page *base = virt_to_page(pbase);
 	enum pgtable_level level = leaf->level;
-	unsigned long lpaddr = leaf->addr;
 	unsigned long pfn = leaf->pfn;
-	unsigned long lpinc, pfninc;
 	pgprot_t prot = leaf->prot;
 	pte_t *kpte = leaf->kpte;
+	unsigned long pfninc;
 	unsigned int i;
 
 	guard(spinlock)(&pgd_lock);
@@ -1257,10 +1197,9 @@ __split_large_page(struct cpa_data *cpa, struct cpa_leaf *leaf, pte_t *pbase)
 
 	paravirt_alloc_pte(&init_mm, page_to_pfn(base));
 
-	lpinc = pgtable_level_size(level - 1);
-	pfninc = lpinc >> PAGE_SHIFT;
-	for (i = 0; i < PTRS_PER_PTE; i++, pfn += pfninc, lpaddr += lpinc)
-		split_set_pte(cpa, pbase + i, pfn, prot, lpaddr, level - 1);
+	pfninc = pgtable_level_size(level - 1) >> PAGE_SHIFT;
+	for (i = 0; i < PTRS_PER_PTE; i++, pfn += pfninc)
+		set_pte(pbase + i, cpa_pte(level - 1, pfn, prot));
 
 	if (virt_addr_valid(address)) {
 		unsigned long pfn = PFN_DOWN(__pa(address));
