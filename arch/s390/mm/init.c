@@ -24,6 +24,7 @@
 #include <linux/init.h>
 #include <linux/pagemap.h>
 #include <linux/memblock.h>
+#include <linux/pageattr.h>
 #include <linux/memory.h>
 #include <linux/pfn.h>
 #include <linux/poison.h>
@@ -100,6 +101,15 @@ void __init arch_zone_limits_init(unsigned long *max_zone_pfns)
  */
 void __init paging_init(void)
 {
+	if (IS_ENABLED(CONFIG_PROC_FS)) {
+		update_direct_map_count(PGTABLE_LEVEL_PTE,
+					atomic_long_read(&direct_pages_count[PG_DIRECT_MAP_4K]));
+		update_direct_map_count(PGTABLE_LEVEL_PMD,
+					atomic_long_read(&direct_pages_count[PG_DIRECT_MAP_1M]));
+		update_direct_map_count(PGTABLE_LEVEL_PUD,
+					atomic_long_read(&direct_pages_count[PG_DIRECT_MAP_2G]));
+	}
+
 	vmem_map_init();
 	zone_dma_limit = DMA_BIT_MASK(31);
 }

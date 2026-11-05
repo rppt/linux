@@ -5,6 +5,7 @@
  */
 #include <linux/cpufeature.h>
 #include <linux/hugetlb.h>
+#include <linux/pageattr.h>
 #include <linux/proc_fs.h>
 #include <linux/vmalloc.h>
 #include <linux/mm.h>
@@ -42,12 +43,8 @@ atomic_long_t __bootdata_preserved(direct_pages_count[PG_DIRECT_MAP_MAX]);
 
 void arch_report_meminfo(struct seq_file *m)
 {
-	seq_printf(m, "DirectMap4k:    %8lu kB\n",
-		   atomic_long_read(&direct_pages_count[PG_DIRECT_MAP_4K]) << 2);
-	seq_printf(m, "DirectMap1M:    %8lu kB\n",
-		   atomic_long_read(&direct_pages_count[PG_DIRECT_MAP_1M]) << 10);
-	seq_printf(m, "DirectMap2G:    %8lu kB\n",
-		   atomic_long_read(&direct_pages_count[PG_DIRECT_MAP_2G]) << 21);
+	cpa_report_meminfo(m, BIT(PGTABLE_LEVEL_PTE) | BIT(PGTABLE_LEVEL_PMD) |
+			   BIT(PGTABLE_LEVEL_PUD));
 }
 #endif /* CONFIG_PROC_FS */
 
@@ -76,308 +73,267 @@ static void pgt_set(unsigned long *old, unsigned long new, unsigned long addr,
 	}
 }
 
-static int walk_pte_level(pmd_t *pmdp, unsigned long addr, unsigned long end,
-			  unsigned long flags)
-{
-	pte_t *ptep, new;
+static_assert(_REGION3_ENTRY_PRESENT == _SEGMENT_ENTRY_PRESENT &&
+	      _SEGMENT_ENTRY_PRESENT == _PAGE_PRESENT);
+static_assert(_REGION3_ENTRY_SOFT_DIRTY == _SEGMENT_ENTRY_SOFT_DIRTY &&
+	      _SEGMENT_ENTRY_SOFT_DIRTY == _PAGE_SOFT_DIRTY);
+static_assert(_REGION_ENTRY_NOEXEC == _SEGMENT_ENTRY_NOEXEC &&
+	      _SEGMENT_ENTRY_NOEXEC == _PAGE_NOEXEC);
+static_assert(_REGION_ENTRY_PROTECT == _SEGMENT_ENTRY_PROTECT &&
+	      _SEGMENT_ENTRY_PROTECT == _PAGE_PROTECT);
+static_assert(_REGION_ENTRY_INVALID == _SEGMENT_ENTRY_INVALID);
+static_assert(_REGION3_ENTRY_LARGE == _SEGMENT_ENTRY_LARGE);
+static_assert(_REGION3_ENTRY_YOUNG == _SEGMENT_ENTRY_YOUNG);
+static_assert(_REGION3_ENTRY_DIRTY == _SEGMENT_ENTRY_DIRTY);
+static_assert(_REGION3_ENTRY_READ == _SEGMENT_ENTRY_READ);
+static_assert(_REGION3_ENTRY_WRITE == _SEGMENT_ENTRY_WRITE);
 
-	if (flags == SET_MEMORY_4K)
-		return 0;
-	ptep = pte_offset_kernel(pmdp, addr);
-	do {
-		new = ptep_get(ptep);
-		if (pte_none(new))
-			return -EINVAL;
-		if (flags & SET_MEMORY_RO)
-			new = pte_wrprotect(new);
-		else if (flags & SET_MEMORY_RW)
-			new = pte_mkwrite_novma(pte_mkdirty(new));
-		if (flags & SET_MEMORY_NX)
-			new = set_pte_bit(new, __pgprot(_PAGE_NOEXEC));
-		else if (flags & SET_MEMORY_X)
-			new = clear_pte_bit(new, __pgprot(_PAGE_NOEXEC));
-		if (flags & SET_MEMORY_INV) {
-			new = set_pte_bit(new, __pgprot(_PAGE_INVALID));
-		} else if (flags & SET_MEMORY_DEF) {
-			new = __pte(pte_val(new) & PAGE_MASK);
-			new = set_pte_bit(new, PAGE_KERNEL);
-		}
-		pgt_set((unsigned long *)ptep, pte_val(new), addr, CRDTE_DTT_PAGE);
-		ptep++;
-		addr += PAGE_SIZE;
-	} while (addr < end);
-	return 0;
+static unsigned long cpa_large_to_pte(unsigned long val)
+{
+	unsigned long prot;
+
+	prot = val & (_PAGE_PRESENT | _PAGE_SOFT_DIRTY | _PAGE_NOEXEC |
+		      _PAGE_PROTECT);
+	if (val & _SEGMENT_ENTRY_INVALID)
+		prot |= _PAGE_INVALID;
+	if (val & _SEGMENT_ENTRY_YOUNG)
+		prot |= _PAGE_YOUNG;
+	if (val & _SEGMENT_ENTRY_DIRTY)
+		prot |= _PAGE_DIRTY;
+	if (val & _SEGMENT_ENTRY_READ)
+		prot |= _PAGE_READ;
+	if (val & _SEGMENT_ENTRY_WRITE)
+		prot |= _PAGE_WRITE;
+
+	return prot;
 }
 
-static int split_pmd_page(pmd_t *pmdp, unsigned long addr)
+static unsigned long cpa_pte_to_large(unsigned long prot)
 {
-	unsigned long pte_addr, prot;
-	pte_t *pt_dir, *ptep;
-	pmd_t new, pmd;
-	int i, ro, nx;
+	unsigned long val;
 
-	pt_dir = vmem_pte_alloc();
-	if (!pt_dir)
-		return -ENOMEM;
-	pmd = pmdp_get(pmdp);
-	pte_addr = pmd_pfn(pmd) << PAGE_SHIFT;
-	ro = !!(pmd_val(pmd) & _SEGMENT_ENTRY_PROTECT);
-	nx = !!(pmd_val(pmd) & _SEGMENT_ENTRY_NOEXEC);
-	prot = pgprot_val(ro ? PAGE_KERNEL_RO : PAGE_KERNEL);
-	if (!nx)
-		prot &= ~_PAGE_NOEXEC;
-	ptep = pt_dir;
-	for (i = 0; i < PTRS_PER_PTE; i++) {
-		set_pte(ptep, __pte(pte_addr | prot));
-		pte_addr += PAGE_SIZE;
-		ptep++;
+	val = prot & (_PAGE_PRESENT | _PAGE_SOFT_DIRTY | _PAGE_NOEXEC |
+		      _PAGE_PROTECT);
+	val |= _SEGMENT_ENTRY_LARGE;
+	if (prot & _PAGE_INVALID)
+		val |= _SEGMENT_ENTRY_INVALID;
+	if (prot & _PAGE_YOUNG)
+		val |= _SEGMENT_ENTRY_YOUNG;
+	if (prot & _PAGE_DIRTY)
+		val |= _SEGMENT_ENTRY_DIRTY;
+	if (prot & _PAGE_READ)
+		val |= _SEGMENT_ENTRY_READ;
+	if (prot & _PAGE_WRITE)
+		val |= _SEGMENT_ENTRY_WRITE;
+
+	return val;
+}
+
+void arch_cpa_decode_leaf(struct cpa_leaf *leaf)
+{
+	unsigned long val = pte_val(ptep_get(leaf->kpte));
+	enum pgtable_level level = leaf->level;
+
+	switch (level) {
+	case PGTABLE_LEVEL_PTE:
+		leaf->pfn = pte_pfn(__pte(val));
+		leaf->prot = __pgprot(val & ~PAGE_MASK);
+		break;
+	case PGTABLE_LEVEL_PMD:
+		leaf->pfn = pmd_pfn(__pmd(val));
+		leaf->prot = __pgprot(cpa_large_to_pte(val));
+		break;
+	case PGTABLE_LEVEL_PUD:
+		leaf->pfn = pud_pfn(__pud(val));
+		leaf->prot = __pgprot(cpa_large_to_pte(val));
+		break;
+	default:
+		leaf->pfn = 0;
+		leaf->prot = __pgprot(0);
+		break;
 	}
-	new = __pmd(__pa(pt_dir) | _SEGMENT_ENTRY);
-	pgt_set((unsigned long *)pmdp, pmd_val(new), addr, CRDTE_DTT_SEGMENT);
-	update_page_count(PG_DIRECT_MAP_4K, PTRS_PER_PTE);
-	update_page_count(PG_DIRECT_MAP_1M, -1);
-	return 0;
 }
 
-static void modify_pmd_page(pmd_t *pmdp, unsigned long addr,
-			    unsigned long flags)
+void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot)
 {
-	pmd_t new = pmdp_get(pmdp);
+	unsigned long *entry = (unsigned long *)leaf->kpte;
+	unsigned long val = PFN_PHYS(leaf->pfn);
+	enum pgtable_level level = leaf->level;
+	unsigned long lpaddr = leaf->addr;
 
-	if (flags & SET_MEMORY_RO)
-		new = pmd_wrprotect(new);
-	else if (flags & SET_MEMORY_RW)
-		new = pmd_mkwrite_novma(pmd_mkdirty(new));
-	if (flags & SET_MEMORY_NX)
-		new = set_pmd_bit(new, __pgprot(_SEGMENT_ENTRY_NOEXEC));
-	else if (flags & SET_MEMORY_X)
-		new = clear_pmd_bit(new, __pgprot(_SEGMENT_ENTRY_NOEXEC));
-	if (flags & SET_MEMORY_INV) {
-		new = set_pmd_bit(new, __pgprot(_SEGMENT_ENTRY_INVALID));
-	} else if (flags & SET_MEMORY_DEF) {
-		new = __pmd(pmd_val(new) & PMD_MASK);
-		new = set_pmd_bit(new, SEGMENT_KERNEL);
+	switch (level) {
+	case PGTABLE_LEVEL_PTE:
+		pgt_set(entry, val | pgprot_val(prot), lpaddr, CRDTE_DTT_PAGE);
+		break;
+	case PGTABLE_LEVEL_PMD:
+		pgt_set(entry, val | cpa_pte_to_large(pgprot_val(prot)),
+			lpaddr, CRDTE_DTT_SEGMENT);
+		break;
+	case PGTABLE_LEVEL_PUD:
+		pgt_set(entry, val | _REGION_ENTRY_TYPE_R3 |
+			cpa_pte_to_large(pgprot_val(prot)),
+			lpaddr, CRDTE_DTT_REGION3);
+		break;
+	default:
+		break;
 	}
-	pgt_set((unsigned long *)pmdp, pmd_val(new), addr, CRDTE_DTT_SEGMENT);
 }
 
-static int walk_pmd_level(pud_t *pudp, unsigned long addr, unsigned long end,
-			  unsigned long flags)
+void arch_cpa_flush(struct cpa_data *cpa)
 {
-	unsigned long next;
-	pmd_t *pmdp, pmd;
-	int need_split;
-	int rc = 0;
+}
 
-	pmdp = pmd_offset(pudp, addr);
-	do {
-		pmd = pmdp_get(pmdp);
-		if (pmd_none(pmd))
-			return -EINVAL;
-		next = pmd_addr_end(addr, end);
-		if (pmd_leaf(pmd)) {
-			need_split  = !!(flags & SET_MEMORY_4K);
-			need_split |= !!(addr & ~PMD_MASK);
-			need_split |= !!(addr + PMD_SIZE > next);
-			if (need_split) {
-				rc = split_pmd_page(pmdp, addr);
-				if (rc)
-					return rc;
-				continue;
-			}
-			modify_pmd_page(pmdp, addr, flags);
-		} else {
-			rc = walk_pte_level(pmdp, addr, next, flags);
-			if (rc)
-				return rc;
-		}
-		pmdp++;
-		addr = next;
-	} while (addr < end);
-	return rc;
+void *arch_cpa_alloc_pgtable(struct cpa_data *cpa, struct cpa_leaf *leaf)
+{
+	enum pgtable_level level = leaf->level;
+	void *table;
+
+	if (level == PGTABLE_LEVEL_PMD)
+		table = vmem_pte_alloc();
+	else
+		table = vmem_crst_alloc(_SEGMENT_ENTRY_EMPTY);
+
+	return table ? table : ERR_PTR(-ENOMEM);
+}
+
+void arch_cpa_free_pgtable(struct cpa_leaf *leaf, void *table)
+{
+	enum pgtable_level level = leaf->level;
+
+	if (!table)
+		return;
+
+	if (level == PGTABLE_LEVEL_PMD)
+		page_table_free(&init_mm, table);
+	else
+		free_pages((unsigned long)table, CRST_ALLOC_ORDER);
+}
+
+int arch_cpa_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf,
+			void *table)
+{
+	unsigned long *entry = (unsigned long *)leaf->kpte;
+	unsigned long prot = pgprot_val(leaf->prot);
+	unsigned long addr = PFN_PHYS(leaf->pfn);
+	enum pgtable_level level = leaf->level;
+	unsigned long lpaddr = leaf->addr;
+	unsigned long i;
+
+	switch (level) {
+	case PGTABLE_LEVEL_PMD:
+		for (i = 0; i < PTRS_PER_PTE; i++, addr += PAGE_SIZE)
+			set_pte((pte_t *)table + i, __pte(addr | prot));
+		pgt_set(entry, __pa(table) | _SEGMENT_ENTRY, lpaddr,
+			CRDTE_DTT_SEGMENT);
+		break;
+	case PGTABLE_LEVEL_PUD:
+		prot = cpa_pte_to_large(prot);
+		for (i = 0; i < PTRS_PER_PMD; i++, addr += PMD_SIZE)
+			set_pmd((pmd_t *)table + i, __pmd(addr | prot));
+		pgt_set(entry, __pa(table) | _REGION3_ENTRY, lpaddr,
+			CRDTE_DTT_REGION3);
+		break;
+	default:
+		return -EINVAL;
+	}
+	split_page_count(level);
+
+	return 0;
 }
 
 int split_pud_page(pud_t *pudp, unsigned long addr)
 {
-	unsigned long pmd_addr, prot;
-	pmd_t *pm_dir, *pmdp;
-	pud_t new, pud;
-	int i, ro, nx;
+	struct cpa_leaf leaf = {
+		.kpte = (pte_t *)pudp,
+		.level = PGTABLE_LEVEL_PUD,
+		.addr = addr,
+		.size = PUD_SIZE,
+	};
+	void *table;
+	int rc;
 
-	pm_dir = vmem_crst_alloc(_SEGMENT_ENTRY_EMPTY);
-	if (!pm_dir)
-		return -ENOMEM;
-	pud = pudp_get(pudp);
-	pmd_addr = pud_pfn(pud) << PAGE_SHIFT;
-	ro = !!(pud_val(pud) & _REGION_ENTRY_PROTECT);
-	nx = !!(pud_val(pud) & _REGION_ENTRY_NOEXEC);
-	prot = pgprot_val(ro ? SEGMENT_KERNEL_RO : SEGMENT_KERNEL);
-	if (!nx)
-		prot &= ~_SEGMENT_ENTRY_NOEXEC;
-	pmdp = pm_dir;
-	for (i = 0; i < PTRS_PER_PMD; i++) {
-		set_pmd(pmdp, __pmd(pmd_addr | prot));
-		pmd_addr += PMD_SIZE;
-		pmdp++;
-	}
-	new = __pud(__pa(pm_dir) | _REGION3_ENTRY);
-	pgt_set((unsigned long *)pudp, pud_val(new), addr, CRDTE_DTT_REGION3);
-	update_page_count(PG_DIRECT_MAP_1M, PTRS_PER_PMD);
-	update_page_count(PG_DIRECT_MAP_2G, -1);
-	return 0;
-}
+	arch_cpa_decode_leaf(&leaf);
+	table = arch_cpa_alloc_pgtable(NULL, &leaf);
+	if (IS_ERR(table))
+		return PTR_ERR(table);
 
-static void modify_pud_page(pud_t *pudp, unsigned long addr,
-			    unsigned long flags)
-{
-	pud_t new = pudp_get(pudp);
+	rc = arch_cpa_split_leaf(NULL, &leaf, table);
+	if (rc)
+		arch_cpa_free_pgtable(&leaf, table);
 
-	if (flags & SET_MEMORY_RO)
-		new = pud_wrprotect(new);
-	else if (flags & SET_MEMORY_RW)
-		new = pud_mkwrite(pud_mkdirty(new));
-	if (flags & SET_MEMORY_NX)
-		new = set_pud_bit(new, __pgprot(_REGION_ENTRY_NOEXEC));
-	else if (flags & SET_MEMORY_X)
-		new = clear_pud_bit(new, __pgprot(_REGION_ENTRY_NOEXEC));
-	if (flags & SET_MEMORY_INV) {
-		new = set_pud_bit(new, __pgprot(_REGION_ENTRY_INVALID));
-	} else if (flags & SET_MEMORY_DEF) {
-		new = __pud(pud_val(new) & PUD_MASK);
-		new = set_pud_bit(new, REGION3_KERNEL);
-	}
-	pgt_set((unsigned long *)pudp, pud_val(new), addr, CRDTE_DTT_REGION3);
-}
-
-static int walk_pud_level(p4d_t *p4d, unsigned long addr, unsigned long end,
-			  unsigned long flags)
-{
-	unsigned long next;
-	pud_t *pudp, pud;
-	int need_split;
-	int rc = 0;
-
-	pudp = pud_offset(p4d, addr);
-	do {
-		pud = pudp_get(pudp);
-		if (pud_none(pud))
-			return -EINVAL;
-		next = pud_addr_end(addr, end);
-		if (pud_leaf(pud)) {
-			need_split  = !!(flags & SET_MEMORY_4K);
-			need_split |= !!(addr & ~PUD_MASK);
-			need_split |= !!(addr + PUD_SIZE > next);
-			if (need_split) {
-				rc = split_pud_page(pudp, addr);
-				if (rc)
-					break;
-				continue;
-			}
-			modify_pud_page(pudp, addr, flags);
-		} else {
-			rc = walk_pmd_level(pudp, addr, next, flags);
-		}
-		pudp++;
-		addr = next;
-	} while (addr < end && !rc);
 	return rc;
 }
 
-static int walk_p4d_level(pgd_t *pgd, unsigned long addr, unsigned long end,
-			  unsigned long flags)
-{
-	unsigned long next;
-	p4d_t *p4dp;
-	int rc = 0;
+/*
+ * Changes to read-only permissions on kernel VA mappings are also
+ * applied to the kernel direct mapping. Execute permissions are
+ * intentionally not transferred to keep all allocated pages within
+ * the direct mapping non-executable.
+ */
+#define CPA_ALIAS_PROT	(_PAGE_PROTECT | _PAGE_WRITE | _PAGE_DIRTY | \
+			 _PAGE_SOFT_DIRTY)
 
-	p4dp = p4d_offset(pgd, addr);
-	do {
-		if (p4d_none(p4dp_get(p4dp)))
-			return -EINVAL;
-		next = p4d_addr_end(addr, end);
-		rc = walk_pud_level(p4dp, addr, next, flags);
-		p4dp++;
-		addr = next;
-	} while (addr < end && !rc);
-	return rc;
+int arch_cpa_process_alias(struct cpa_data *cpa)
+{
+	unsigned long vaddr = cpa_addr(cpa, cpa->curpage);
+	struct cpa_data alias_cpa;
+	struct vm_struct *area;
+
+	if (!is_vmalloc_or_module_addr((void *)vaddr))
+		return 0;
+
+	area = find_vm_area((void *)vaddr);
+	if (!area || !(area->flags & VM_ALLOC))
+		return 0;
+
+	alias_cpa = *cpa;
+	alias_cpa.addr = (unsigned long)__va(PFN_PHYS(cpa->pfn));
+	alias_cpa.flags &= ~CPA_REQ_SPLIT;
+	alias_cpa.mask_set = __pgprot(pgprot_val(cpa->mask_set) & CPA_ALIAS_PROT);
+	alias_cpa.mask_clr = __pgprot(pgprot_val(cpa->mask_clr) & CPA_ALIAS_PROT);
+
+	return cpa_change_alias(cpa, &alias_cpa);
 }
 
 DEFINE_MUTEX(cpa_mutex);
 
-static int change_page_attr(unsigned long addr, unsigned long end,
-			    unsigned long flags)
-{
-	unsigned long next;
-	int rc = -EINVAL;
-	pgd_t *pgdp;
-
-	pgdp = pgd_offset_k(addr);
-	do {
-		if (pgd_none(pgdp_get(pgdp)))
-			break;
-		next = pgd_addr_end(addr, end);
-		rc = walk_p4d_level(pgdp, addr, next, flags);
-		if (rc)
-			break;
-	} while (pgdp++, addr = next, addr < end && !rc);
-	return rc;
-}
-
-static int change_page_attr_alias(unsigned long addr, unsigned long end,
-				  unsigned long flags)
-{
-	unsigned long alias, offset, va_start, va_end;
-	struct vm_struct *area;
-	int rc = 0;
-
-	/*
-	 * Changes to read-only permissions on kernel VA mappings are also
-	 * applied to the kernel direct mapping. Execute permissions are
-	 * intentionally not transferred to keep all allocated pages within
-	 * the direct mapping non-executable.
-	 */
-	flags &= SET_MEMORY_RO | SET_MEMORY_RW;
-	if (!flags)
-		return 0;
-	area = NULL;
-	while (addr < end) {
-		if (!area)
-			area = find_vm_area((void *)addr);
-		if (!area || !(area->flags & VM_ALLOC))
-			return 0;
-		va_start = (unsigned long)area->addr;
-		va_end = va_start + area->nr_pages * PAGE_SIZE;
-		offset = (addr - va_start) >> PAGE_SHIFT;
-		alias = (unsigned long)page_address(area->pages[offset]);
-		rc = change_page_attr(alias, alias + PAGE_SIZE, flags);
-		if (rc)
-			break;
-		addr += PAGE_SIZE;
-		if (addr >= va_end)
-			area = NULL;
-	}
-	return rc;
-}
-
 int __set_memory(unsigned long addr, unsigned long numpages, unsigned long flags)
 {
-	unsigned long end;
+	struct cpa_data cpa = {
+		.addr = addr & PAGE_MASK,
+		.numpages = numpages,
+	};
+	unsigned long set = 0, clr = 0;
 	int rc;
 
 	if (!cpu_has_nx())
 		flags &= ~(SET_MEMORY_NX | SET_MEMORY_X);
 	if (!flags)
 		return 0;
-	if (!numpages)
-		return 0;
-	addr &= PAGE_MASK;
-	end = addr + numpages * PAGE_SIZE;
+	if (flags & SET_MEMORY_RO) {
+		clr |= _PAGE_WRITE;
+		set |= _PAGE_PROTECT;
+	} else if (flags & SET_MEMORY_RW) {
+		set |= _PAGE_WRITE | _PAGE_DIRTY | _PAGE_SOFT_DIRTY;
+		clr |= _PAGE_PROTECT;
+	}
+	if (flags & SET_MEMORY_NX)
+		set |= _PAGE_NOEXEC;
+	else if (flags & SET_MEMORY_X)
+		clr |= _PAGE_NOEXEC;
+	if (flags & SET_MEMORY_INV) {
+		set |= _PAGE_INVALID;
+	} else if (flags & SET_MEMORY_DEF) {
+		clr = ~PAGE_MASK;
+		set = pgprot_val(PAGE_KERNEL);
+	}
+	if (flags & SET_MEMORY_4K)
+		cpa.flags |= CPA_REQ_SPLIT;
+	cpa.mask_set = __pgprot(set);
+	cpa.mask_clr = __pgprot(clr);
+
 	mutex_lock(&cpa_mutex);
-	rc = change_page_attr(addr, end, flags);
-	if (rc)
-		goto out;
-	rc = change_page_attr_alias(addr, end, flags);
-out:
+	rc = set_memory(&cpa);
 	mutex_unlock(&cpa_mutex);
 	return rc;
 }
