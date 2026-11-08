@@ -1,0 +1,266 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+#ifndef _LINUX_PAGEATTR_H
+#define _LINUX_PAGEATTR_H
+
+#include <linux/mm.h>
+#include <linux/pgtable.h>
+
+/**
+ * struct cpa_data - a request to change the protection of kernel mappings
+ * @addr: the virtual address of the first page
+ * @pgd: the page tables to change, NULL for init_mm
+ * @mask_set: the protection bits to set, in the architecture's PTE format
+ * @mask_clr: the protection bits to clear, in the architecture's PTE format
+ * @numpages: the number of pages; the core uses it for the pages of the
+ *	current step of the walk
+ * @curpage: the index of the current page
+ * @pfn: the pfn of the current page
+ * @flags: CPA_REQ_* flags set by the caller
+ * @state: CPA_ST_* flags set by the core and the hooks
+ * @pages: the pages to change with CPA_REQ_PAGES_ARRAY, @addr is ignored then
+ */
+struct cpa_data {
+	unsigned long	addr;
+	pgd_t		*pgd;
+	pgprot_t	mask_set;
+	pgprot_t	mask_clr;
+	unsigned long	numpages;
+	unsigned long	curpage;
+	unsigned long	pfn;
+	unsigned int	flags;
+	unsigned int	state;
+	struct page	**pages;
+};
+
+/**
+ * struct cpa_leaf - a mapping found by the lookup
+ * @kpte: the page table entry
+ * @level: the level of @kpte
+ * @addr: the first virtual address that @kpte maps
+ * @size: the size of the mapping
+ * @pfn: the first pfn that @kpte maps
+ * @prot: the protection of the mapping in the architecture's PTE format, as
+ *	decoded by arch_cpa_decode_leaf()
+ */
+struct cpa_leaf {
+	pte_t			*kpte;
+	enum pgtable_level	level;
+	unsigned long		addr;
+	unsigned long		size;
+	unsigned long		pfn;
+	pgprot_t		prot;
+};
+
+/* cpa_data::flags */
+#define CPA_REQ_PAGES_ARRAY	0x01
+#define CPA_REQ_NO_CHECK_ALIAS	0x02 /* Do not search for aliases */
+#define CPA_REQ_COLLAPSE	0x04 /* try to collapse large pages */
+#define CPA_REQ_SPLIT		0x08 /* split large pages */
+#define CPA_REQ_ATOMIC		0x10 /* no lock, no sleep, no split; set_memory_noflush() only */
+
+/* cpa_data::state */
+#define CPA_ST_FLUSHTLB		0x01
+#define CPA_ST_FLUSH_ALL	0x02
+#define CPA_ST_ALIAS		0x04
+#define CPA_ST_INIT_MM_LOCKED	0x08
+#define CPA_ST_PREPARE		0x10
+
+#include <asm/pageattr.h>
+
+static inline pgprot_t cpa_req_prot(struct cpa_data *cpa, struct cpa_leaf *leaf)
+{
+	unsigned long prot = pgprot_val(leaf->prot);
+
+	prot &= ~pgprot_val(cpa->mask_clr);
+	prot |= pgprot_val(cpa->mask_set);
+
+	return __pgprot(prot);
+}
+
+static inline pgd_t *cpa_pgd(struct cpa_data *cpa, unsigned long address)
+{
+	if (!cpa->pgd)
+		return pgd_offset_k(address);
+
+	return cpa->pgd + pgd_index(address);
+}
+
+unsigned long cpa_addr(struct cpa_data *cpa, unsigned long idx);
+pte_t *cpa_lookup(struct cpa_data *cpa, unsigned long address,
+		  struct cpa_leaf *leaf);
+int cpa_process_fault(struct cpa_data *cpa);
+int change_page_attr(struct cpa_data *cpa);
+int cpa_change_alias(struct cpa_data *cpa, struct cpa_data *alias);
+
+/**
+ * set_memory_noflush() - change the protection of kernel mappings
+ * @cpa: the request
+ *
+ * The caller flushes the TLB and excludes a concurrent collapse of large
+ * pages.
+ *
+ * Return: 0 on success, -errno on failure.
+ */
+int set_memory_noflush(struct cpa_data *cpa);
+
+/**
+ * set_memory() - change the protection of kernel mappings and flush the TLB
+ * @cpa: the request
+ *
+ * Changes the page tables under the init_mm read lock and, with
+ * CPA_REQ_COLLAPSE, collapses large pages after the flush.
+ *
+ * Return: 0 on success, -errno on failure.
+ */
+int set_memory(struct cpa_data *cpa);
+
+/**
+ * DOC: CPA architecture hooks
+ *
+ * The hooks run with cpa_lock held, except arch_cpa_alloc_pgtable(), which
+ * may sleep, arch_cpa_process_alias() and arch_cpa_flush().
+ */
+
+/**
+ * arch_cpa_decode_leaf() - decode a page table entry
+ * @leaf: the mapping to decode
+ *
+ * Fill @leaf->pfn and @leaf->prot from the entry @leaf->kpte at @leaf->level.
+ */
+void arch_cpa_decode_leaf(struct cpa_leaf *leaf);
+
+/**
+ * arch_cpa_modify_leaf() - change the protection of a mapping
+ * @leaf: the mapping to change
+ * @prot: the new protection
+ *
+ * Store the entry of @leaf with @prot without flushing the TLB.
+ */
+void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot);
+
+/**
+ * arch_cpa_flush() - flush the TLB for the pages of a request
+ * @cpa: the request
+ *
+ * CPA_ST_FLUSH_ALL in @cpa->state means an alias of the pages changed as
+ * well.
+ */
+void arch_cpa_flush(struct cpa_data *cpa);
+
+/**
+ * arch_cpa_new_prot() - compute the protection a request results in
+ * @cpa: the request
+ * @leaf: the mapping to change
+ *
+ * A large page is split when the result differs from cpa_req_prot().
+ *
+ * Return: the new protection of @leaf.
+ */
+#ifndef arch_cpa_new_prot
+static inline pgprot_t arch_cpa_new_prot(struct cpa_data *cpa,
+					 struct cpa_leaf *leaf)
+{
+	return cpa_req_prot(cpa, leaf);
+}
+#endif
+
+/**
+ * arch_cpa_split_leaf() - split a large page
+ * @cpa: the request
+ * @leaf: the large page
+ * @table: the page table from arch_cpa_alloc_pgtable()
+ *
+ * Replace @leaf with @table, filled with entries that map the same memory
+ * with the same protection, so that no CPU keeps using a translation of the
+ * old size afterwards.
+ *
+ * Return: 0 on success, -errno on failure.
+ */
+#ifndef arch_cpa_split_leaf
+static inline int arch_cpa_split_leaf(struct cpa_data *cpa,
+				      struct cpa_leaf *leaf, void *table)
+{
+	return -EINVAL;
+}
+#endif
+
+#ifndef arch_cpa_alloc_pgtable
+/**
+ * arch_cpa_alloc_pgtable() - allocate the page table for a split
+ * @cpa: the request
+ * @leaf: the large page to split
+ *
+ * An architecture overrides both arch_cpa_alloc_pgtable() and
+ * arch_cpa_free_pgtable() or none.
+ *
+ * Return: the page table, ERR_PTR() on failure.
+ */
+void *arch_cpa_alloc_pgtable(struct cpa_data *cpa, struct cpa_leaf *leaf);
+
+/**
+ * arch_cpa_free_pgtable() - free a page table from arch_cpa_alloc_pgtable()
+ * @leaf: the large page the table was allocated for
+ * @table: the page table, may be NULL
+ */
+void arch_cpa_free_pgtable(struct cpa_leaf *leaf, void *table);
+#endif
+
+/**
+ * cpa_is_direct_map() - check if an address is in the direct map
+ * @addr: the virtual address
+ *
+ * Return: true if @addr is in the range of the direct map, which may have
+ * holes.
+ */
+#ifndef cpa_is_direct_map
+static inline bool cpa_is_direct_map(unsigned long addr)
+{
+	return addr >= PAGE_OFFSET && addr < (unsigned long)high_memory;
+}
+#endif
+
+/**
+ * arch_cpa_process_fault() - handle a page without a mapping
+ * @cpa: the request, its current page has no mapping
+ *
+ * Return: 0 to continue the walk, -errno to fail the request.
+ */
+#ifndef arch_cpa_process_fault
+static inline int arch_cpa_process_fault(struct cpa_data *cpa)
+{
+	return cpa_process_fault(cpa);
+}
+#endif
+
+/**
+ * arch_cpa_process_alias() - change the aliases of the current pages
+ * @cpa: the request
+ *
+ * Change the aliases of the @cpa->numpages pages at @cpa->pfn that the
+ * current step of the walk processed. Each alias is changed with
+ * cpa_change_alias() on a copy of @cpa with the address and the masks of
+ * the alias.
+ *
+ * Return: 0 on success, -errno on failure.
+ */
+#ifndef arch_cpa_process_alias
+static inline int arch_cpa_process_alias(struct cpa_data *cpa)
+{
+	return 0;
+}
+#endif
+
+/**
+ * arch_cpa_collapse() - collapse the large pages of a request
+ * @cpa: the request
+ *
+ * Called with init_mm write locked and cpa_lock held after a successful
+ * CPA_REQ_COLLAPSE request was flushed.
+ */
+#ifndef arch_cpa_collapse
+static inline void arch_cpa_collapse(struct cpa_data *cpa)
+{
+}
+#endif
+
+#endif /* _LINUX_PAGEATTR_H */
