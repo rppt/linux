@@ -91,7 +91,7 @@ static inline pgd_t *cpa_pgd(struct cpa_data *cpa, unsigned long address)
 unsigned long cpa_addr(struct cpa_data *cpa, unsigned long idx);
 pte_t *cpa_lookup(struct cpa_data *cpa, unsigned long address,
 		  struct cpa_leaf *leaf);
-int cpa_process_fault(struct cpa_data *cpa);
+int cpa_process_fault(struct cpa_data *cpa, struct cpa_leaf *leaf);
 int change_page_attr(struct cpa_data *cpa);
 int cpa_change_alias(struct cpa_data *cpa, struct cpa_data *alias);
 
@@ -234,13 +234,18 @@ static inline bool cpa_is_direct_map(unsigned long addr)
 /**
  * arch_cpa_process_fault() - handle a page without a mapping
  * @cpa: the request, its current page has no mapping
+ * @leaf: @leaf->level is the level of the empty entry
+ *
+ * A hole in the direct map is skipped, with @cpa->numpages set to the pages
+ * the empty entry would have mapped.
  *
  * Return: 0 to continue the walk, -errno to fail the request.
  */
 #ifndef arch_cpa_process_fault
-static inline int arch_cpa_process_fault(struct cpa_data *cpa)
+static inline int arch_cpa_process_fault(struct cpa_data *cpa,
+					 struct cpa_leaf *leaf)
 {
-	return cpa_process_fault(cpa);
+	return cpa_process_fault(cpa, leaf);
 }
 #endif
 

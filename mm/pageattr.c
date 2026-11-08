@@ -394,9 +394,11 @@ static int split_large_page(struct cpa_data *cpa, struct cpa_leaf *leaf)
 	return ret;
 }
 
-int cpa_process_fault(struct cpa_data *cpa)
+int cpa_process_fault(struct cpa_data *cpa, struct cpa_leaf *leaf)
 {
 	unsigned long vaddr = cpa_addr(cpa, cpa->curpage);
+	enum pgtable_level level = leaf->level;
+	unsigned long numpages;
 
 	/*
 	 * Ignore all non primary paths.
@@ -407,13 +409,13 @@ int cpa_process_fault(struct cpa_data *cpa)
 	}
 
 	/*
-	 * Ignore the NULL PTE for kernel identity mapping, as it is expected
+	 * Ignore the NULL PTE in the direct map, as it is expected
 	 * to have holes.
-	 * Also set numpages to '1' indicating that we processed cpa req for
-	 * one virtual address page and its pfn.
 	 */
 	if (cpa_is_direct_map(vaddr)) {
-		cpa->numpages = 1;
+		numpages = (pgtable_level_size(level) -
+			    (vaddr & ~pgtable_level_mask(level))) >> PAGE_SHIFT;
+		cpa->numpages = min(cpa->numpages, numpages);
 		cpa->pfn = PFN_DOWN(__pa(vaddr));
 		return 0;
 	}
@@ -495,7 +497,7 @@ static int __change_page_attr_prepare(struct cpa_data *cpa)
 	address = cpa_addr(cpa, cpa->curpage);
 repeat:
 	if (!cpa_lookup(cpa, address, &leaf))
-		return arch_cpa_process_fault(cpa);
+		return arch_cpa_process_fault(cpa, &leaf);
 
 	if (leaf.size == PAGE_SIZE) {
 		cpa->pfn = leaf.pfn;
@@ -533,7 +535,7 @@ static int __change_page_attr_update(struct cpa_data *cpa)
 
 	address = cpa_addr(cpa, cpa->curpage);
 	if (!cpa_lookup(cpa, address, &leaf))
-		return arch_cpa_process_fault(cpa);
+		return arch_cpa_process_fault(cpa, &leaf);
 
 	cpa_update_leaf(cpa, &leaf);
 	return 0;
