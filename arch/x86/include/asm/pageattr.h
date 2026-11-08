@@ -2,6 +2,8 @@
 #ifndef _ASM_X86_PAGEATTR_H
 #define _ASM_X86_PAGEATTR_H
 
+#define PAGE_CPA_TEST	__pgprot(_PAGE_CPA_TEST)
+
 static inline bool cpa_is_direct_map(unsigned long addr)
 {
 	return addr >= PAGE_OFFSET &&

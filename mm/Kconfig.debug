@@ -188,6 +188,12 @@ config CPA_STATISTICS
 	  helps to determine the effectiveness of preserving large and huge
 	  page mappings when mapping protections are changed.
 
+config CPA_DEBUG
+	bool "CPA self-test code"
+	depends on DEBUG_KERNEL && ARCH_HAS_CPA_TEST
+	help
+	  Do change_page_attr() self-tests every 30 seconds.
+
 config PTDUMP_DEBUGFS
 	bool "Export kernel pagetable layout to userspace via debugfs"
 	depends on DEBUG_KERNEL

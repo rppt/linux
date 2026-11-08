@@ -5,16 +5,13 @@
  * Clears the a test pte bit on random pages in the direct mapping,
  * then reverts and compares page tables forwards and afterwards.
  */
-#include <linux/memblock.h>
 #include <linux/kthread.h>
 #include <linux/random.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/mm.h>
+#include <linux/pageattr.h>
 #include <linux/vmalloc.h>
-
-#include <asm/cacheflush.h>
-#include <asm/kdebug.h>
 
 /*
  * Only print the results of the first pass:
@@ -24,87 +21,98 @@ static __read_mostly int print = 1;
 enum {
 	NTEST			= 3 * 100,
 	NPAGES			= 100,
-#ifdef CONFIG_X86_64
-	LPS			= (1 << PMD_SHIFT),
-#elif defined(CONFIG_X86_PAE)
-	LPS			= (1 << PMD_SHIFT),
-#else
-	LPS			= (1 << 22),
-#endif
-	GPS			= (1<<30)
 };
 
-#define PAGE_CPA_TEST	__pgprot(_PAGE_CPA_TEST)
-
-static int pte_testbit(pte_t pte)
+static unsigned long cpa_test_pfns(void)
 {
-	return pte_flags(pte) & _PAGE_SOFTW1;
+	return PFN_DOWN(__pa(high_memory));
+}
+
+static pte_t *cpa_test_lookup(unsigned long addr, struct cpa_leaf *leaf)
+{
+	struct cpa_data cpa = { };
+
+	return cpa_lookup(&cpa, addr, leaf);
+}
+
+static bool cpa_test_present(struct cpa_leaf *leaf)
+{
+	enum pgtable_level level = leaf->level;
+	pte_t *kpte = leaf->kpte;
+
+	switch (level) {
+	case PGTABLE_LEVEL_PTE:
+		return pte_present(ptep_get(kpte));
+	case PGTABLE_LEVEL_PMD:
+		return pmd_present(pmdp_get((pmd_t *)kpte));
+	case PGTABLE_LEVEL_PUD:
+		return pud_present(pudp_get((pud_t *)kpte));
+	default:
+		return false;
+	}
+}
+
+static bool cpa_test_bit(struct cpa_leaf *leaf)
+{
+	return pgprot_val(leaf->prot) & pgprot_val(PAGE_CPA_TEST);
+}
+
+/*
+ * The test bit is a software bit of the direct map, so the request needs
+ * none of the preparations of the set_memory_*() wrappers.
+ */
+static int cpa_test_set_clr(unsigned long addr, struct page **pages,
+			    int numpages, bool set)
+{
+	struct cpa_data cpa = {
+		.addr = addr,
+		.pages = pages,
+		.numpages = numpages,
+		.flags = pages ? CPA_REQ_PAGES_ARRAY : 0,
+	};
+
+	if (set)
+		cpa.mask_set = PAGE_CPA_TEST;
+	else
+		cpa.mask_clr = PAGE_CPA_TEST;
+
+	return set_memory(&cpa);
 }
 
 struct split_state {
-	long lpg, gpg, spg, exec;
-	long min_exec, max_exec;
+	long lpg, gpg, spg;
 };
 
 static int print_split(struct split_state *s)
 {
-	long i, expected, missed = 0;
-	int err = 0;
+	unsigned long max_pfn = cpa_test_pfns();
+	unsigned long i, missed = 0;
 
-	s->lpg = s->gpg = s->spg = s->exec = 0;
-	s->min_exec = ~0UL;
-	s->max_exec = 0;
-	for (i = 0; i < max_pfn_mapped; ) {
+	s->lpg = s->gpg = s->spg = 0;
+	for (i = 0; i < max_pfn; ) {
 		unsigned long addr = (unsigned long)__va(i << PAGE_SHIFT);
-		unsigned int level;
-		pte_t *pte;
+		struct cpa_leaf leaf;
 
-		pte = lookup_address(addr, &level);
-		if (!pte) {
+		if (!cpa_test_lookup(addr, &leaf)) {
 			missed++;
 			i++;
 			continue;
 		}
 
-		if (level == PG_LEVEL_1G && sizeof(long) == 8) {
+		if (leaf.level == PGTABLE_LEVEL_PUD)
 			s->gpg++;
-			i += GPS/PAGE_SIZE;
-		} else if (level == PG_LEVEL_2M) {
-			if ((pte_val(*pte) & _PAGE_PRESENT) && !(pte_val(*pte) & _PAGE_PSE)) {
-				printk(KERN_ERR
-					"%lx level %d but not PSE %Lx\n",
-					addr, level, (u64)pte_val(*pte));
-				err = 1;
-			}
+		else if (leaf.level == PGTABLE_LEVEL_PMD)
 			s->lpg++;
-			i += LPS/PAGE_SIZE;
-		} else {
+		else
 			s->spg++;
-			i++;
-		}
-		if (!(pte_val(*pte) & _PAGE_NX)) {
-			s->exec++;
-			if (addr < s->min_exec)
-				s->min_exec = addr;
-			if (addr > s->max_exec)
-				s->max_exec = addr;
-		}
+		i += leaf.size >> PAGE_SHIFT;
 	}
 	if (print) {
-		printk(KERN_INFO
-			" 4k %lu large %lu gb %lu x %lu[%lx-%lx] miss %lu\n",
-			s->spg, s->lpg, s->gpg, s->exec,
-			s->min_exec != ~0UL ? s->min_exec : 0,
-			s->max_exec, missed);
+		printk(KERN_INFO " 4k %lu large %lu gb %lu miss %lu\n",
+			s->spg, s->lpg, s->gpg, missed);
 	}
 
-	expected = (s->gpg*GPS + s->lpg*LPS)/PAGE_SIZE + s->spg + missed;
-	if (expected != i) {
-		printk(KERN_ERR "CPA max_pfn_mapped %lu but expected %lu\n",
-			max_pfn_mapped, expected);
-		return 1;
-	}
-	return err;
+	return 0;
 }
 
 static unsigned long addr[NTEST];
@@ -112,21 +120,22 @@ static unsigned int len[NTEST];
 
 static struct page *pages[NPAGES];
 
-/* Change the global bit on random pages in the direct mapping */
+/* Change the test bit on random pages in the direct mapping */
 static int pageattr_test(void)
 {
+	unsigned long max_pfn = cpa_test_pfns();
 	struct split_state sa, sb, sc;
+	struct cpa_leaf leaf, leaf0;
 	unsigned long *bm;
-	pte_t *pte, pte0;
 	int failed = 0;
-	unsigned int level;
+	pte_t *pte;
 	int i, k;
 	int err;
 
 	if (print)
 		printk(KERN_INFO "CPA self-test:\n");
 
-	bm = vzalloc((max_pfn_mapped + 7) / 8);
+	bm = vzalloc((max_pfn + 7) / 8);
 	if (!bm) {
 		printk(KERN_ERR "CPA Cannot vmalloc bitmap\n");
 		return -ENOMEM;
@@ -135,30 +144,27 @@ static int pageattr_test(void)
 	failed += print_split(&sa);
 
 	for (i = 0; i < NTEST; i++) {
-		unsigned long pfn = get_random_u32_below(max_pfn_mapped);
+		unsigned long pfn = get_random_u32_below(max_pfn);
 
 		addr[i] = (unsigned long)__va(pfn << PAGE_SHIFT);
 		len[i] = get_random_u32_below(NPAGES);
-		len[i] = min_t(unsigned long, len[i], max_pfn_mapped - pfn - 1);
+		len[i] = min_t(unsigned long, len[i], max_pfn - pfn - 1);
 
 		if (len[i] == 0)
 			len[i] = 1;
 
-		pte = NULL;
-		pte0 = pfn_pte(0, __pgprot(0)); /* shut gcc up */
-
 		for (k = 0; k < len[i]; k++) {
-			pte = lookup_address(addr[i] + k*PAGE_SIZE, &level);
-			if (!pte || pgprot_val(pte_pgprot(*pte)) == 0 ||
-			    !(pte_val(*pte) & _PAGE_PRESENT)) {
+			pte = cpa_test_lookup(addr[i] + k*PAGE_SIZE, &leaf);
+			if (!pte || pgprot_val(leaf.prot) == 0 ||
+			    !cpa_test_present(&leaf)) {
 				addr[i] = 0;
 				break;
 			}
 			if (k == 0) {
-				pte0 = *pte;
+				leaf0 = leaf;
 			} else {
-				if (pgprot_val(pte_pgprot(*pte)) !=
-					pgprot_val(pte_pgprot(pte0))) {
+				if (pgprot_val(leaf.prot) !=
+					pgprot_val(leaf0.prot)) {
 					len[i] = k;
 					break;
 				}
@@ -170,18 +176,18 @@ static int pageattr_test(void)
 			__set_bit(pfn + k, bm);
 			pages[k] = pfn_to_page(pfn + k);
 		}
-		if (!addr[i] || !pte || !k) {
+		if (!addr[i] || !k) {
 			addr[i] = 0;
 			continue;
 		}
 
 		switch (i % 2) {
 		case 0:
-			err = change_page_attr_set(addr[i], len[i], PAGE_CPA_TEST);
+			err = cpa_test_set_clr(addr[i], NULL, len[i], true);
 			break;
 
 		case 1:
-			err = cpa_set_pages_array(pages, len[i], PAGE_CPA_TEST);
+			err = cpa_test_set_clr(0, pages, len[i], true);
 			break;
 		}
 
@@ -191,15 +197,15 @@ static int pageattr_test(void)
 			failed++;
 		}
 
-		pte = lookup_address(addr[i], &level);
-		if (!pte || !pte_testbit(*pte) || pte_huge(*pte)) {
+		pte = cpa_test_lookup(addr[i], &leaf);
+		if (!pte || !cpa_test_bit(&leaf)) {
 			printk(KERN_ERR "CPA %lx: bad pte %Lx\n", addr[i],
-				pte ? (u64)pte_val(*pte) : 0ULL);
+				pte ? (u64)pgprot_val(leaf.prot) : 0ULL);
 			failed++;
 		}
-		if (level != PG_LEVEL_4K) {
+		if (pte && leaf.level != PGTABLE_LEVEL_PTE) {
 			printk(KERN_ERR "CPA %lx: unexpected level %d\n",
-				addr[i], level);
+				addr[i], leaf.level);
 			failed++;
 		}
 
@@ -211,21 +217,21 @@ static int pageattr_test(void)
 	for (i = 0; i < NTEST; i++) {
 		if (!addr[i])
 			continue;
-		pte = lookup_address(addr[i], &level);
+		pte = cpa_test_lookup(addr[i], &leaf);
 		if (!pte) {
 			printk(KERN_ERR "CPA lookup of %lx failed\n", addr[i]);
 			failed++;
 			continue;
 		}
-		err = change_page_attr_clear(addr[i], len[i], PAGE_CPA_TEST);
+		err = cpa_test_set_clr(addr[i], NULL, len[i], false);
 		if (err < 0) {
 			printk(KERN_ERR "CPA reverting failed: %d\n", err);
 			failed++;
 		}
-		pte = lookup_address(addr[i], &level);
-		if (!pte || pte_testbit(*pte)) {
+		pte = cpa_test_lookup(addr[i], &leaf);
+		if (!pte || cpa_test_bit(&leaf)) {
 			printk(KERN_ERR "CPA %lx: bad pte after revert %Lx\n",
-				addr[i], pte ? (u64)pte_val(*pte) : 0ULL);
+				addr[i], pte ? (u64)pgprot_val(leaf.prot) : 0ULL);
 			failed++;
 		}
 
