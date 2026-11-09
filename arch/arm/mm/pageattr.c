@@ -45,73 +45,41 @@ static bool range_in_range(unsigned long start, unsigned long size,
 		size <= range_end - start;
 }
 
-static int change_memory_common(unsigned long addr, int numpages,
-				pgprot_t set_mask, pgprot_t clear_mask)
+int arch_set_memory_masks(struct cpa_data *cpa, unsigned int ops)
 {
-	struct cpa_data cpa = {
-		.addr = addr,
-		.numpages = numpages,
-		.mask_set = set_mask,
-		.mask_clr = clear_mask,
-	};
-	unsigned long start = addr & PAGE_MASK;
-	unsigned long end = PAGE_ALIGN(addr) + numpages * PAGE_SIZE;
+	unsigned long end = PAGE_ALIGN(cpa->addr) + cpa->numpages * PAGE_SIZE;
+	unsigned long start = cpa->addr & PAGE_MASK;
 	unsigned long size = end - start;
+	pteval_t set = 0, clr = 0;
+
+	if (ops & CPA_OP_PTE)
+		return -EOPNOTSUPP;
 
 	if (!size)
 		return 0;
 
-	if (!range_in_range(start, size, MODULES_VADDR, MODULES_END) &&
+	if ((ops & (CPA_OP_RO | CPA_OP_RW | CPA_OP_X | CPA_OP_NX)) &&
+	    !range_in_range(start, size, MODULES_VADDR, MODULES_END) &&
 	    !range_in_range(start, size, VMALLOC_START, VMALLOC_END))
 		return -EINVAL;
 
-	return set_memory(&cpa);
-}
+	if (ops & CPA_OP_RO)
+		set |= L_PTE_RDONLY;
+	if (ops & CPA_OP_RW)
+		clr |= L_PTE_RDONLY;
+	if (ops & CPA_OP_NX)
+		set |= L_PTE_XN;
+	if (ops & CPA_OP_X)
+		clr |= L_PTE_XN;
+	if (ops & CPA_OP_NP)
+		clr |= L_PTE_VALID;
+	if (ops & CPA_OP_P)
+		set |= L_PTE_VALID;
+	if (ops & (CPA_OP_NP | CPA_OP_P))
+		cpa->flags |= CPA_REQ_ATOMIC;
 
-int set_memory_ro(unsigned long addr, int numpages)
-{
-	return change_memory_common(addr, numpages,
-					__pgprot(L_PTE_RDONLY),
-					__pgprot(0));
-}
+	cpa->mask_set = __pgprot(set);
+	cpa->mask_clr = __pgprot(clr);
 
-int set_memory_rw(unsigned long addr, int numpages)
-{
-	return change_memory_common(addr, numpages,
-					__pgprot(0),
-					__pgprot(L_PTE_RDONLY));
-}
-
-int set_memory_nx(unsigned long addr, int numpages)
-{
-	return change_memory_common(addr, numpages,
-					__pgprot(L_PTE_XN),
-					__pgprot(0));
-}
-
-int set_memory_x(unsigned long addr, int numpages)
-{
-	return change_memory_common(addr, numpages,
-					__pgprot(0),
-					__pgprot(L_PTE_XN));
-}
-
-int set_memory_valid(unsigned long addr, int numpages, int enable)
-{
-	struct cpa_data cpa = {
-		.addr = addr,
-		.numpages = numpages,
-		.flags = CPA_REQ_ATOMIC,
-	};
-	int ret;
-
-	if (enable)
-		cpa.mask_set = __pgprot(L_PTE_VALID);
-	else
-		cpa.mask_clr = __pgprot(L_PTE_VALID);
-
-	ret = set_memory_noflush(&cpa);
-	arch_cpa_flush(&cpa);
-
-	return ret;
+	return 0;
 }

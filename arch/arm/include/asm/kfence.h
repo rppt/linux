@@ -45,7 +45,10 @@ static inline bool arch_kfence_init_pool(void)
 
 static inline bool kfence_protect_page(unsigned long addr, bool protect)
 {
-	set_memory_valid(addr, 1, !protect);
+	if (protect)
+		set_memory_np(addr, 1);
+	else
+		set_memory_p(addr, 1);
 
 	return true;
 }
