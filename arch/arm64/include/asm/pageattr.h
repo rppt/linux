@@ -14,4 +14,10 @@ bool arch_cpa_can_split(struct cpa_data *cpa, struct cpa_leaf *leaf);
 int arch_cpa_process_alias(struct cpa_data *cpa);
 #define arch_cpa_process_alias arch_cpa_process_alias
 
+void arch_set_memory_enter(void);
+#define arch_set_memory_enter arch_set_memory_enter
+
+void arch_set_memory_leave(void);
+#define arch_set_memory_leave arch_set_memory_leave
+
 #endif /* __ASM_PAGEATTR_H */
