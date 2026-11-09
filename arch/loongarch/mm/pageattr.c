@@ -3,128 +3,57 @@
  * Copyright (C) 2024 Loongson Technology Corporation Limited
  */
 
-#include <linux/pagewalk.h>
+#include <linux/pageattr.h>
 #include <linux/pgtable.h>
 #include <asm/set_memory.h>
 #include <asm/tlbflush.h>
 
-struct pageattr_masks {
-	pgprot_t set_mask;
-	pgprot_t clear_mask;
-};
-
-static unsigned long set_pageattr_masks(unsigned long val, struct mm_walk *walk)
+void arch_cpa_decode_leaf(struct cpa_leaf *leaf)
 {
-	unsigned long new_val = val;
-	struct pageattr_masks *masks = walk->private;
+	unsigned long val = pte_val(ptep_get(leaf->kpte));
+	enum pgtable_level level = leaf->level;
 
-	new_val &= ~(pgprot_val(masks->clear_mask));
-	new_val |= (pgprot_val(masks->set_mask));
-
-	return new_val;
-}
-
-static int pageattr_pgd_entry(pgd_t *pgd, unsigned long addr,
-			      unsigned long next, struct mm_walk *walk)
-{
-	pgd_t val = pgdp_get(pgd);
-
-	if (pgd_leaf(val)) {
-		val = __pgd(set_pageattr_masks(pgd_val(val), walk));
-		set_pgd(pgd, val);
+	if (level != PGTABLE_LEVEL_PTE) {
+		val &= ~_PAGE_HUGE;
+		if (val & _PAGE_HGLOBAL)
+			val |= _PAGE_GLOBAL;
+		val &= ~_PAGE_HGLOBAL;
 	}
-
-	return 0;
+	leaf->pfn = (val & _PFN_MASK) >> PFN_PTE_SHIFT;
+	leaf->prot = __pgprot(val & ~_PFN_MASK);
 }
 
-static int pageattr_p4d_entry(p4d_t *p4d, unsigned long addr,
-			      unsigned long next, struct mm_walk *walk)
+void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot)
 {
-	p4d_t val = p4dp_get(p4d);
+	enum pgtable_level level = leaf->level;
+	unsigned long val = pgprot_val(prot);
+	unsigned long pfn = leaf->pfn;
+	pte_t *kpte = leaf->kpte;
 
-	if (p4d_leaf(val)) {
-		val = __p4d(set_pageattr_masks(p4d_val(val), walk));
-		set_p4d(p4d, val);
+	if (level != PGTABLE_LEVEL_PTE) {
+		if (val & _PAGE_GLOBAL)
+			val |= _PAGE_HGLOBAL;
+		val |= _PAGE_HUGE;
 	}
-
-	return 0;
+	set_pte(kpte, pfn_pte(pfn, __pgprot(val)));
 }
 
-static int pageattr_pud_entry(pud_t *pud, unsigned long addr,
-			      unsigned long next, struct mm_walk *walk)
+void arch_cpa_flush(struct cpa_data *cpa)
 {
-	pud_t val = pudp_get(pud);
-
-	if (pud_leaf(val)) {
-		val = __pud(set_pageattr_masks(pud_val(val), walk));
-		set_pud(pud, val);
-	}
-
-	return 0;
+	flush_tlb_kernel_range(cpa->addr, cpa->addr + cpa->numpages * PAGE_SIZE);
 }
-
-static int pageattr_pmd_entry(pmd_t *pmd, unsigned long addr,
-			      unsigned long next, struct mm_walk *walk)
-{
-	pmd_t val = pmdp_get(pmd);
-
-	if (pmd_leaf(val)) {
-		val = __pmd(set_pageattr_masks(pmd_val(val), walk));
-		set_pmd(pmd, val);
-	}
-
-	return 0;
-}
-
-static int pageattr_pte_entry(pte_t *pte, unsigned long addr,
-			      unsigned long next, struct mm_walk *walk)
-{
-	pte_t val = ptep_get(pte);
-
-	val = __pte(set_pageattr_masks(pte_val(val), walk));
-	set_pte(pte, val);
-
-	return 0;
-}
-
-static int pageattr_pte_hole(unsigned long addr, unsigned long next,
-			     int depth, struct mm_walk *walk)
-{
-	return 0;
-}
-
-static const struct mm_walk_ops pageattr_ops = {
-	.pgd_entry = pageattr_pgd_entry,
-	.p4d_entry = pageattr_p4d_entry,
-	.pud_entry = pageattr_pud_entry,
-	.pmd_entry = pageattr_pmd_entry,
-	.pte_entry = pageattr_pte_entry,
-	.pte_hole = pageattr_pte_hole,
-	.walk_lock = PGWALK_RDLOCK,
-};
 
 static int __set_memory(unsigned long addr, int numpages, pgprot_t set_mask, pgprot_t clear_mask)
 {
-	int ret;
-	unsigned long start = addr;
-	unsigned long end = start + PAGE_SIZE * numpages;
-	struct pageattr_masks masks = {
-		.set_mask = set_mask,
-		.clear_mask = clear_mask
+	struct cpa_data cpa = {
+		.addr = addr,
+		.numpages = numpages,
+		.mask_set = set_mask,
+		.mask_clr = clear_mask,
 	};
 
-	if (!numpages)
-		return 0;
-
-	mmap_write_lock(&init_mm);
-	ret = walk_kernel_page_table_range(start, end, &pageattr_ops, NULL, &masks);
-	mmap_write_unlock(&init_mm);
-
-	flush_tlb_kernel_range(start, end);
-
-	return ret;
+	return set_memory(&cpa);
 }
-
 int set_memory_x(unsigned long addr, int numpages)
 {
 	if (addr < vm_map_base)
