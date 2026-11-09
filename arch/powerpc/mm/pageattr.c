@@ -42,13 +42,28 @@ void arch_cpa_flush(struct cpa_data *cpa)
 	flush_tlb_kernel_range(cpa->addr, cpa->addr + cpa->numpages * PAGE_SIZE);
 }
 
-int change_memory_attr(unsigned long addr, int numpages, long action)
+static const struct {
+	unsigned int op;
+	unsigned long old;
+	unsigned long new;
+} cpa_ops[] = {
+	/* Don't clear DIRTY bit */
+	{ CPA_OP_RO, _PAGE_KERNEL_RW & ~_PAGE_DIRTY, _PAGE_KERNEL_RO },
+	{ CPA_OP_RW, _PAGE_KERNEL_RO, _PAGE_KERNEL_RW },
+	{ CPA_OP_NX, _PAGE_KERNEL_ROX, _PAGE_KERNEL_RO },
+	{ CPA_OP_X, _PAGE_KERNEL_RO, _PAGE_KERNEL_ROX },
+	{ CPA_OP_NP, _PAGE_PRESENT, 0 },
+	{ CPA_OP_P, 0, _PAGE_PRESENT },
+};
+
+int arch_set_memory_masks(struct cpa_data *cpa, unsigned int ops)
 {
-	struct cpa_data cpa = {
-		.addr = ALIGN_DOWN(addr, PAGE_SIZE),
-		.numpages = numpages,
-	};
-	unsigned long old = 0, new = 0;
+	unsigned long addr = cpa->addr;
+	unsigned long set = 0, clr = 0;
+	int i;
+
+	if (ops & CPA_OP_PTE)
+		return -EOPNOTSUPP;
 
 	if (IS_ENABLED(CONFIG_PPC_8xx) &&
 	    WARN_ON_ONCE(is_vmalloc_or_module_addr((void *)addr) &&
@@ -70,44 +85,18 @@ int change_memory_attr(unsigned long addr, int numpages, long action)
 	}
 #endif
 
-	switch (action) {
-	case SET_MEMORY_RO:
-		/* Don't clear DIRTY bit */
-		old = _PAGE_KERNEL_RW & ~_PAGE_DIRTY;
-		new = _PAGE_KERNEL_RO;
-		break;
-	case SET_MEMORY_ROX:
-		/* Don't clear DIRTY bit */
-		old = _PAGE_KERNEL_RW & ~_PAGE_DIRTY;
-		new = _PAGE_KERNEL_ROX;
-		break;
-	case SET_MEMORY_RW:
-		old = _PAGE_KERNEL_RO;
-		new = _PAGE_KERNEL_RW;
-		break;
-	case SET_MEMORY_NX:
-		old = _PAGE_KERNEL_ROX;
-		new = _PAGE_KERNEL_RO;
-		break;
-	case SET_MEMORY_X:
-		old = _PAGE_KERNEL_RO;
-		new = _PAGE_KERNEL_ROX;
-		break;
-	case SET_MEMORY_NP:
-		old = _PAGE_PRESENT;
-		break;
-	case SET_MEMORY_P:
-		new = _PAGE_PRESENT;
-		break;
-	default:
-		WARN_ON_ONCE(1);
-		return -EINVAL;
+	for (i = 0; i < ARRAY_SIZE(cpa_ops); i++) {
+		if (!(ops & cpa_ops[i].op))
+			continue;
+
+		clr |= cpa_ops[i].old & ~cpa_ops[i].new;
+		set |= cpa_ops[i].new & ~cpa_ops[i].old;
 	}
 
-	cpa.mask_clr = __pgprot(old & ~new);
-	cpa.mask_set = __pgprot(new & ~old);
+	cpa->mask_set = __pgprot(set);
+	cpa->mask_clr = __pgprot(clr);
 
-	return set_memory(&cpa);
+	return 0;
 }
 
 #if defined(CONFIG_DEBUG_PAGEALLOC) || defined(CONFIG_KFENCE)
