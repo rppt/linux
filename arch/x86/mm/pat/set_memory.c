@@ -87,6 +87,7 @@ static DEFINE_SPINLOCK(cpa_lock);
 #define CPA_ST_FLUSH_ALL	0x02
 #define CPA_ST_ALIAS		0x04
 #define CPA_ST_INIT_MM_LOCKED	0x08
+#define CPA_ST_PREPARE		0x10
 
 static inline pgprot_t cachemode2pgprot(enum page_cache_mode pcm)
 {
@@ -1105,8 +1106,6 @@ static int __should_split_large_page(struct cpa_data *cpa,
 	pgprot_t old_prot = leaf->prot;
 	pgprot_t new_prot, req_prot;
 	unsigned long numpages, pfn;
-	pte_t *kpte = leaf->kpte;
-	pte_t new_pte;
 
 	switch (level) {
 	case PGTABLE_LEVEL_PMD:
@@ -1173,10 +1172,6 @@ static int __should_split_large_page(struct cpa_data *cpa,
 	if (pgprot_val(req_prot) != pgprot_val(new_prot))
 		return 1;
 
-	/* All checks passed. Update the large page mapping. */
-	new_pte = cpa_pte(level, old_pfn, new_prot);
-	__set_pmd_pte(kpte, address, new_pte);
-	cpa->state |= CPA_ST_FLUSHTLB;
 	cpa_inc_lp_preserved(level);
 	return 0;
 }
@@ -1877,7 +1872,79 @@ static int __cpa_process_fault(struct cpa_data *cpa, unsigned long vaddr)
 	}
 }
 
-static int __change_page_attr(struct cpa_data *cpa)
+static void cpa_update_pte(struct cpa_data *cpa, struct cpa_leaf *leaf)
+{
+	enum pgtable_level level = leaf->level;
+	unsigned long pfn = leaf->pfn;
+	pte_t *kpte = leaf->kpte;
+	pte_t old_pte = *kpte;
+	pte_t new_pte;
+
+	cpa_inc_4k_install();
+
+	/*
+	 * We need to keep the pfn from the existing PTE,
+	 * after all we're only going to change its attributes
+	 * not the memory it points to
+	 */
+	new_pte = cpa_pte(level, pfn, cpa_new_prot(cpa, leaf));
+	cpa->pfn = pfn;
+	/*
+	 * Do we really change anything ?
+	 */
+	if (pte_val(old_pte) != pte_val(new_pte)) {
+		set_pte_atomic(kpte, new_pte);
+		cpa->state |= CPA_ST_FLUSHTLB;
+	}
+	cpa->numpages = 1;
+}
+
+static void cpa_update_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
+{
+	unsigned long address = __cpa_addr(cpa, cpa->curpage);
+	enum pgtable_level level = leaf->level;
+	unsigned long lpaddr = leaf->addr;
+	unsigned long psize = leaf->size;
+	pgprot_t old_prot = leaf->prot;
+	unsigned long pfn = leaf->pfn;
+	pte_t *kpte = leaf->kpte;
+	unsigned long numpages;
+	pte_t old_pte, new_pte;
+
+	if (level == PGTABLE_LEVEL_PTE) {
+		cpa_update_pte(cpa, leaf);
+		return;
+	}
+
+	old_pte = *kpte;
+	numpages = (lpaddr + psize - address) >> PAGE_SHIFT;
+	cpa->pfn = pfn + ((address - lpaddr) >> PAGE_SHIFT);
+	if (numpages < cpa->numpages)
+		cpa->numpages = numpages;
+
+	/*
+	 * The prepare pass kept the large page intact because the request
+	 * either covers all of it or does not change its protection. cpa_lock
+	 * was dropped since then and a concurrent request may have changed the
+	 * protection of the whole large page, so change it only if the request
+	 * covers all of it.
+	 */
+	if (address != lpaddr || cpa->numpages != numpages ||
+	    pgprot_val(cpa_req_prot(cpa, leaf)) == pgprot_val(old_prot))
+		return;
+
+	/*
+	 * Do we really change anything ?
+	 */
+	new_pte = cpa_pte(level, pfn, cpa_new_prot(cpa, leaf));
+	if (pte_val(old_pte) == pte_val(new_pte))
+		return;
+
+	__set_pmd_pte(kpte, address, new_pte);
+	cpa->state |= CPA_ST_FLUSHTLB;
+}
+
+static int __change_page_attr_prepare(struct cpa_data *cpa)
 {
 	unsigned long address;
 	struct cpa_leaf leaf;
@@ -1889,26 +1956,7 @@ repeat:
 		return __cpa_process_fault(cpa, address);
 
 	if (leaf.level == PGTABLE_LEVEL_PTE) {
-		pte_t old_pte = *leaf.kpte;
-		unsigned long pfn = leaf.pfn;
-		pte_t new_pte;
-
-		cpa_inc_4k_install();
-
-		/*
-		 * We need to keep the pfn from the existing PTE,
-		 * after all we're only going to change its attributes
-		 * not the memory it points to
-		 */
-		new_pte = cpa_pte(leaf.level, pfn, cpa_new_prot(cpa, &leaf));
-		cpa->pfn = pfn;
-		/*
-		 * Do we really change anything ?
-		 */
-		if (pte_val(old_pte) != pte_val(new_pte)) {
-			set_pte_atomic(leaf.kpte, new_pte);
-			cpa->state |= CPA_ST_FLUSHTLB;
-		}
+		cpa->pfn = leaf.pfn;
 		cpa->numpages = 1;
 		return 0;
 	}
@@ -1936,7 +1984,28 @@ repeat:
 	return ret;
 }
 
-static int __change_page_attr_set_clr(struct cpa_data *cpa);
+static int __change_page_attr_update(struct cpa_data *cpa)
+{
+	unsigned long address;
+	struct cpa_leaf leaf;
+
+	address = __cpa_addr(cpa, cpa->curpage);
+	if (!cpa_lookup(cpa, address, &leaf))
+		return __cpa_process_fault(cpa, address);
+
+	cpa_update_leaf(cpa, &leaf);
+	return 0;
+}
+
+static int __change_page_attr(struct cpa_data *cpa)
+{
+	if (cpa->state & CPA_ST_PREPARE)
+		return __change_page_attr_prepare(cpa);
+
+	return __change_page_attr_update(cpa);
+}
+
+static int change_page_attr(struct cpa_data *cpa);
 
 /*
  * Check the directmap and "high kernel map" 'aliases'.
@@ -1963,7 +2032,6 @@ static int cpa_process_alias(struct cpa_data *cpa)
 		alias_cpa.flags &= ~CPA_REQ_PAGES_ARRAY;
 		alias_cpa.state &= ~CPA_ST_FLUSHTLB;
 		alias_cpa.state |= CPA_ST_ALIAS;
-		alias_cpa.curpage = 0;
 
 		/* Directmap always has NX set, do not modify. */
 		if (__supported_pte_mask & _PAGE_NX) {
@@ -1971,7 +2039,7 @@ static int cpa_process_alias(struct cpa_data *cpa)
 			alias_cpa.mask_set.pgprot &= ~_PAGE_NX;
 		}
 
-		ret = __change_page_attr_set_clr(&alias_cpa);
+		ret = change_page_attr(&alias_cpa);
 		if (alias_cpa.state & CPA_ST_FLUSHTLB)
 			cpa->state |= CPA_ST_FLUSHTLB | CPA_ST_FLUSH_ALL;
 		if (ret)
@@ -1992,7 +2060,6 @@ static int cpa_process_alias(struct cpa_data *cpa)
 		alias_cpa.flags &= ~CPA_REQ_PAGES_ARRAY;
 		alias_cpa.state &= ~CPA_ST_FLUSHTLB;
 		alias_cpa.state |= CPA_ST_ALIAS;
-		alias_cpa.curpage = 0;
 
 		/*
 		 * [_text, _brk_end) also covers data, do not modify NX except
@@ -2007,7 +2074,7 @@ static int cpa_process_alias(struct cpa_data *cpa)
 		 * The high mapping range is imprecise, so ignore the
 		 * return value.
 		 */
-		__change_page_attr_set_clr(&alias_cpa);
+		change_page_attr(&alias_cpa);
 		if (alias_cpa.state & CPA_ST_FLUSHTLB)
 			cpa->state |= CPA_ST_FLUSHTLB | CPA_ST_FLUSH_ALL;
 	}
@@ -2016,12 +2083,14 @@ static int cpa_process_alias(struct cpa_data *cpa)
 	return 0;
 }
 
-static int __change_page_attr_set_clr(struct cpa_data *cpa)
+static int change_page_attr(struct cpa_data *cpa)
 {
 	unsigned long numpages = cpa->numpages;
 	unsigned long rempages = numpages;
 	bool lock = true;
 	int ret = 0;
+
+	cpa->curpage = 0;
 
 	/*
 	 * No changes, easy!
@@ -2095,6 +2164,19 @@ out:
 	return ret;
 }
 
+static int __change_page_attr_set_clr(struct cpa_data *cpa)
+{
+	int ret;
+
+	cpa->state |= CPA_ST_PREPARE;
+	ret = change_page_attr(cpa);
+	cpa->state &= ~CPA_ST_PREPARE;
+	if (ret)
+		return ret;
+
+	return change_page_attr(cpa);
+}
+
 static int change_page_attr_set_clr(unsigned long addr, int numpages,
 				    pgprot_t mask_set, pgprot_t mask_clr,
 				    int in_flag, struct page **pages)
@@ -2140,7 +2222,6 @@ static int change_page_attr_set_clr(unsigned long addr, int numpages,
 	cpa.mask_set = mask_set;
 	cpa.mask_clr = mask_clr;
 	cpa.flags = in_flag;
-	cpa.curpage = 0;
 
 	/* Avoid race with concurrent CPA collapse. */
 	cpa.state = CPA_ST_INIT_MM_LOCKED;
@@ -2160,15 +2241,10 @@ static int change_page_attr_set_clr(unsigned long addr, int numpages,
 	 */
 	cache = !!pgprot2cachemode(mask_set);
 
-	/*
-	 * On error; flush everything to be sure.
-	 */
-	if (ret) {
-		cpa_flush_all(cache);
-		goto out;
-	}
-
 	cpa_flush(&cpa, cache);
+
+	if (ret)
+		return ret;
 
 	if (!(cpa.flags & CPA_REQ_COLLAPSE))
 		goto out;
