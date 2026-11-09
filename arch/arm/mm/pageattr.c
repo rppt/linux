@@ -4,25 +4,38 @@
  */
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/pageattr.h>
 
 #include <asm/tlbflush.h>
 #include <asm/set_memory.h>
 
-struct page_change_data {
-	pgprot_t set_mask;
-	pgprot_t clear_mask;
-};
-
-static int change_page_range(pte_t *ptep, unsigned long addr, void *data)
+/*
+ * Only page mappings are changed: a section has a different format and is
+ * smaller than the level it is found at.
+ */
+void arch_cpa_decode_leaf(struct cpa_leaf *leaf)
 {
-	struct page_change_data *cdata = data;
-	pte_t pte = *ptep;
+	pte_t pte = ptep_get(leaf->kpte);
 
-	pte = clear_pte_bit(pte, cdata->clear_mask);
-	pte = set_pte_bit(pte, cdata->set_mask);
+	if (WARN_ON_ONCE(leaf->level != PGTABLE_LEVEL_PTE)) {
+		leaf->pfn = 0;
+		leaf->prot = __pgprot(0);
+		return;
+	}
 
-	set_pte_ext(ptep, pte, 0);
-	return 0;
+	leaf->pfn = pte_pfn(pte);
+	leaf->prot = __pgprot(pte_val(pte) & ~(PHYS_MASK & (s32)PAGE_MASK));
+}
+
+void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot)
+{
+	if (leaf->level == PGTABLE_LEVEL_PTE)
+		set_pte_ext(leaf->kpte, pfn_pte(leaf->pfn, prot), 0);
+}
+
+void arch_cpa_flush(struct cpa_data *cpa)
+{
+	flush_tlb_kernel_range(cpa->addr, cpa->addr + cpa->numpages * PAGE_SIZE);
 }
 
 static bool range_in_range(unsigned long start, unsigned long size,
@@ -32,33 +45,18 @@ static bool range_in_range(unsigned long start, unsigned long size,
 		size <= range_end - start;
 }
 
-/*
- * This function assumes that the range is mapped with PAGE_SIZE pages.
- */
-static int __change_memory_common(unsigned long start, unsigned long size,
-				pgprot_t set_mask, pgprot_t clear_mask)
-{
-	struct page_change_data data;
-	int ret;
-
-	data.set_mask = set_mask;
-	data.clear_mask = clear_mask;
-
-	ret = apply_to_page_range(&init_mm, start, size, change_page_range,
-				  &data);
-
-	flush_tlb_kernel_range(start, start + size);
-	return ret;
-}
-
 static int change_memory_common(unsigned long addr, int numpages,
 				pgprot_t set_mask, pgprot_t clear_mask)
 {
+	struct cpa_data cpa = {
+		.addr = addr,
+		.numpages = numpages,
+		.mask_set = set_mask,
+		.mask_clr = clear_mask,
+	};
 	unsigned long start = addr & PAGE_MASK;
 	unsigned long end = PAGE_ALIGN(addr) + numpages * PAGE_SIZE;
 	unsigned long size = end - start;
-
-	WARN_ON_ONCE(start != addr);
 
 	if (!size)
 		return 0;
@@ -67,7 +65,7 @@ static int change_memory_common(unsigned long addr, int numpages,
 	    !range_in_range(start, size, VMALLOC_START, VMALLOC_END))
 		return -EINVAL;
 
-	return __change_memory_common(start, size, set_mask, clear_mask);
+	return set_memory(&cpa);
 }
 
 int set_memory_ro(unsigned long addr, int numpages)
@@ -100,12 +98,20 @@ int set_memory_x(unsigned long addr, int numpages)
 
 int set_memory_valid(unsigned long addr, int numpages, int enable)
 {
+	struct cpa_data cpa = {
+		.addr = addr,
+		.numpages = numpages,
+		.flags = CPA_REQ_ATOMIC,
+	};
+	int ret;
+
 	if (enable)
-		return __change_memory_common(addr, PAGE_SIZE * numpages,
-					      __pgprot(L_PTE_VALID),
-					      __pgprot(0));
+		cpa.mask_set = __pgprot(L_PTE_VALID);
 	else
-		return __change_memory_common(addr, PAGE_SIZE * numpages,
-					      __pgprot(0),
-					      __pgprot(L_PTE_VALID));
+		cpa.mask_clr = __pgprot(L_PTE_VALID);
+
+	ret = set_memory_noflush(&cpa);
+	arch_cpa_flush(&cpa);
+
+	return ret;
 }
