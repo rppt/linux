@@ -12,6 +12,7 @@
 #include <linux/pgalloc.h>
 #include <linux/highmem.h>
 #include <linux/vmalloc.h>
+#include <linux/set_memory.h>
 
 /*
  * Serialize cpa() using cpa_lock so that we don't allow any other cpu, with
@@ -690,3 +691,113 @@ int set_memory(struct cpa_data *cpa)
 
 	return ret;
 }
+
+#ifdef arch_set_memory_masks
+static bool cpa_has_changes(struct cpa_data *cpa)
+{
+	return pgprot_val(cpa->mask_set) || pgprot_val(cpa->mask_clr) ||
+	       (cpa->flags & CPA_REQ_SPLIT);
+}
+
+static int set_memory_ops(unsigned long addr, int numpages, unsigned int ops)
+{
+	struct cpa_data cpa = {
+		.addr = addr,
+		.numpages = numpages,
+	};
+	int ret;
+
+	ret = arch_set_memory_masks(&cpa, ops);
+	if (ret)
+		return ret;
+
+	if (!cpa_has_changes(&cpa))
+		return 0;
+
+	if (!(cpa.flags & CPA_REQ_ATOMIC))
+		return set_memory(&cpa);
+
+	ret = set_memory_noflush(&cpa);
+	arch_cpa_flush(&cpa);
+
+	return ret;
+}
+
+int set_memory_ro(unsigned long addr, int numpages)
+{
+	return set_memory_ops(addr, numpages, CPA_OP_RO);
+}
+
+int set_memory_rw(unsigned long addr, int numpages)
+{
+	return set_memory_ops(addr, numpages, CPA_OP_RW);
+}
+
+int set_memory_x(unsigned long addr, int numpages)
+{
+	return set_memory_ops(addr, numpages, CPA_OP_X);
+}
+
+int set_memory_nx(unsigned long addr, int numpages)
+{
+	return set_memory_ops(addr, numpages, CPA_OP_NX);
+}
+
+int set_memory_rox(unsigned long addr, int numpages)
+{
+	return set_memory_ops(addr, numpages, CPA_OP_RO | CPA_OP_X);
+}
+
+int set_memory_rw_nx(unsigned long addr, int numpages)
+{
+	return set_memory_ops(addr, numpages, CPA_OP_RW | CPA_OP_NX);
+}
+
+int set_memory_np(unsigned long addr, int numpages)
+{
+	return set_memory_ops(addr, numpages, CPA_OP_NP);
+}
+
+int set_memory_p(unsigned long addr, int numpages)
+{
+	return set_memory_ops(addr, numpages, CPA_OP_P);
+}
+
+int set_memory_pte(unsigned long addr, int numpages)
+{
+	return set_memory_ops(addr, numpages, CPA_OP_PTE);
+}
+
+#ifdef CONFIG_ARCH_HAS_SET_DIRECT_MAP
+static int set_direct_map(struct page *page, unsigned int nr, unsigned int ops)
+{
+	struct cpa_data cpa = {
+		.addr = (unsigned long)page_address(page),
+		.numpages = nr,
+		.flags = CPA_REQ_NO_CHECK_ALIAS,
+	};
+	int ret;
+
+	ret = arch_set_memory_masks(&cpa, ops);
+	if (ret)
+		return ret;
+
+	if (!cpa_has_changes(&cpa))
+		return 0;
+
+	return set_memory_noflush(&cpa);
+}
+
+int set_direct_map_invalid_noflush(struct page *page, unsigned int nr)
+{
+	return set_direct_map(page, nr, CPA_OP_DIRECT_MAP_INVALID);
+}
+
+#ifndef set_direct_map_default_noflush
+int set_direct_map_default_noflush(struct page *page, unsigned int nr)
+{
+	return set_direct_map(page, nr, CPA_OP_DIRECT_MAP_DEFAULT);
+}
+#endif
+#endif /* CONFIG_ARCH_HAS_SET_DIRECT_MAP */
+#endif /* arch_set_memory_masks */
