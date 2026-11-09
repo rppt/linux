@@ -313,4 +313,49 @@ static inline void arch_cpa_collapse(struct cpa_data *cpa)
 }
 #endif
 
+/* Operations of the set_memory() and set_direct_map() entry points */
+#define CPA_OP_RO			BIT(0)
+#define CPA_OP_RW			BIT(1)
+#define CPA_OP_X			BIT(2)
+#define CPA_OP_NX			BIT(3)
+#define CPA_OP_NP			BIT(4)
+#define CPA_OP_P			BIT(5)
+#define CPA_OP_PTE			BIT(6)
+#define CPA_OP_DIRECT_MAP_INVALID	BIT(7)
+#define CPA_OP_DIRECT_MAP_DEFAULT	BIT(8)
+
+/**
+ * arch_set_memory_masks() - translate set_memory() operations to a request
+ * @cpa: the request with the address and the number of pages
+ * @ops: CPA_OP_* operations
+ *
+ * Fill @cpa->mask_set, @cpa->mask_clr and @cpa->flags for @ops. A request
+ * with empty masks succeeds without changing anything.
+ *
+ * An architecture that defines arch_set_memory_masks before it includes
+ * asm-generic/set_memory.h gets the generic set_memory_*() and
+ * set_direct_map_*_noflush() functions.
+ *
+ * Return: 0 on success, -errno to refuse the request.
+ */
+int arch_set_memory_masks(struct cpa_data *cpa, unsigned int ops);
+
+#ifndef arch_set_memory_enter
+/**
+ * arch_set_memory_enter() - start a request of the generic entry points
+ *
+ * The generic set_memory_*() and set_direct_map_*_noflush() call it before
+ * the request and arch_set_memory_leave() after it.
+ */
+static inline void arch_set_memory_enter(void)
+{
+}
+#endif
+
+#ifndef arch_set_memory_leave
+static inline void arch_set_memory_leave(void)
+{
+}
+#endif
+
 #endif /* _LINUX_PAGEATTR_H */
