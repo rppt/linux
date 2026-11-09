@@ -899,9 +899,13 @@ static void __init __map_memblock(phys_addr_t start, phys_addr_t end,
 
 static void mark_linear_data_alias_valid(bool valid)
 {
-	set_memory_valid((unsigned long)lm_alias(__init_end),
-			 (unsigned long)(__bss_stop - __init_end) / PAGE_SIZE,
-			 valid);
+	unsigned long addr = (unsigned long)lm_alias(__init_end);
+	int numpages = (__bss_stop - __init_end) / PAGE_SIZE;
+
+	if (valid)
+		set_memory_p(addr, numpages);
+	else
+		set_memory_np(addr, numpages);
 }
 
 static int arm64_hibernate_pm_notify(struct notifier_block *nb,

@@ -169,12 +169,14 @@ int arch_cpa_process_alias(struct cpa_data *cpa)
 	struct cpa_data alias_cpa;
 	int ret;
 
-	if (!rodata_full || !(pgprot_val(cpa->mask_set) == PTE_RDONLY ||
-			      pgprot_val(cpa->mask_clr) == PTE_RDONLY))
+	if (!rodata_full ||
+	    !((pgprot_val(cpa->mask_set) | pgprot_val(cpa->mask_clr)) & PTE_RDONLY))
 		return 0;
 
 	alias_cpa = *cpa;
 	alias_cpa.addr = (unsigned long)page_address(pfn_to_page(cpa->pfn));
+	pgprot_val(alias_cpa.mask_set) &= PTE_RDONLY | PTE_WRITE;
+	pgprot_val(alias_cpa.mask_clr) &= PTE_RDONLY | PTE_WRITE;
 
 	ret = cpa_change_alias(cpa, &alias_cpa);
 	if (alias_cpa.state & CPA_ST_FLUSHTLB)
@@ -198,25 +200,10 @@ static int __change_memory_common(unsigned long start, unsigned long size,
 	return set_memory(&cpa);
 }
 
-static int change_memory_common(unsigned long addr, int numpages,
-				pgprot_t set_mask, pgprot_t clear_mask)
+static int change_memory_check(unsigned long addr, int numpages)
 {
-	struct cpa_data cpa = {
-		.addr = addr,
-		.numpages = numpages,
-		.mask_set = set_mask,
-		.mask_clr = clear_mask,
-	};
-	unsigned long start = addr;
-	unsigned long size = PAGE_SIZE * numpages;
-	unsigned long end = start + size;
+	unsigned long end = (addr & PAGE_MASK) + PAGE_SIZE * numpages;
 	struct vm_struct *area;
-
-	if (!PAGE_ALIGNED(addr)) {
-		start &= PAGE_MASK;
-		end = start + size;
-		WARN_ON_ONCE(1);
-	}
 
 	/*
 	 * Kernel VA mappings are always live, and splitting live section
@@ -238,88 +225,61 @@ static int change_memory_common(unsigned long addr, int numpages,
 	    ((area->flags & (VM_ALLOC | VM_ALLOW_HUGE_VMAP)) != VM_ALLOC))
 		return -EINVAL;
 
-	return set_memory(&cpa);
+	return 0;
 }
 
-int set_memory_ro(unsigned long addr, int numpages)
+int arch_set_memory_masks(struct cpa_data *cpa, unsigned int ops)
 {
-	return change_memory_common(addr, numpages,
-					__pgprot(PTE_RDONLY),
-					__pgprot(PTE_WRITE));
-}
-
-int set_memory_rw(unsigned long addr, int numpages)
-{
-	return change_memory_common(addr, numpages,
-					__pgprot(PTE_WRITE),
-					__pgprot(PTE_RDONLY));
-}
-
-int set_memory_nx(unsigned long addr, int numpages)
-{
-	return change_memory_common(addr, numpages,
-					__pgprot(PTE_PXN),
-					__pgprot(PTE_MAYBE_GP));
-}
-
-int set_memory_x(unsigned long addr, int numpages)
-{
-	return change_memory_common(addr, numpages,
-					__pgprot(PTE_MAYBE_GP),
-					__pgprot(PTE_PXN));
-}
-
-int set_memory_valid(unsigned long addr, int numpages, int enable)
-{
-	struct cpa_data cpa = {
-		.addr = addr,
-		.numpages = numpages,
-		.flags = CPA_REQ_ATOMIC | CPA_REQ_NO_CHECK_ALIAS,
-	};
+	pteval_t set = 0, clr = 0;
 	int ret;
 
-	if (enable) {
-		cpa.mask_set = __pgprot(PTE_PRESENT_VALID_KERNEL);
-		cpa.mask_clr = __pgprot(PTE_PRESENT_INVALID);
-	} else {
-		cpa.mask_set = __pgprot(PTE_PRESENT_INVALID);
-		cpa.mask_clr = __pgprot(PTE_PRESENT_VALID_KERNEL);
+	if (ops & (CPA_OP_RO | CPA_OP_RW | CPA_OP_X | CPA_OP_NX)) {
+		ret = change_memory_check(cpa->addr, cpa->numpages);
+		if (ret)
+			return ret;
 	}
 
-	ret = set_memory_noflush(&cpa);
-	arch_cpa_flush(&cpa);
-
-	return ret;
-}
-
-static int set_direct_map(struct page *page, unsigned int numpages,
-			  pgprot_t set_mask, pgprot_t clear_mask)
-{
-	struct cpa_data cpa = {
-		.addr = (unsigned long)page_address(page),
-		.numpages = numpages,
-		.mask_set = set_mask,
-		.mask_clr = clear_mask,
-		.flags = CPA_REQ_NO_CHECK_ALIAS,
-	};
-
-	if (!can_set_direct_map())
+	if ((ops & (CPA_OP_DIRECT_MAP_INVALID | CPA_OP_DIRECT_MAP_DEFAULT)) &&
+	    !can_set_direct_map())
 		return 0;
 
-	return set_memory_noflush(&cpa);
-}
+	if (ops & CPA_OP_RO) {
+		set |= PTE_RDONLY;
+		clr |= PTE_WRITE;
+	}
+	if (ops & CPA_OP_RW) {
+		set |= PTE_WRITE;
+		clr |= PTE_RDONLY;
+	}
+	if (ops & CPA_OP_X) {
+		set |= PTE_MAYBE_GP;
+		clr |= PTE_PXN;
+	}
+	if (ops & CPA_OP_NX) {
+		set |= PTE_PXN;
+		clr |= PTE_MAYBE_GP;
+	}
+	if (ops & (CPA_OP_NP | CPA_OP_DIRECT_MAP_INVALID)) {
+		set |= PTE_PRESENT_INVALID;
+		clr |= PTE_PRESENT_VALID_KERNEL;
+	}
+	if (ops & CPA_OP_P) {
+		set |= PTE_PRESENT_VALID_KERNEL;
+		clr |= PTE_PRESENT_INVALID;
+	}
+	if (ops & CPA_OP_DIRECT_MAP_DEFAULT) {
+		set |= PTE_PRESENT_VALID_KERNEL | PTE_WRITE;
+		clr |= PTE_PRESENT_INVALID | PTE_RDONLY;
+	}
+	if (ops & (CPA_OP_NP | CPA_OP_P))
+		cpa->flags |= CPA_REQ_ATOMIC | CPA_REQ_NO_CHECK_ALIAS;
+	if (ops & CPA_OP_PTE)
+		cpa->flags |= CPA_REQ_SPLIT;
 
-int set_direct_map_invalid_noflush(struct page *page, unsigned int numpages)
-{
-	return set_direct_map(page, numpages, __pgprot(PTE_PRESENT_INVALID),
-			      __pgprot(PTE_PRESENT_VALID_KERNEL));
-}
+	cpa->mask_set = __pgprot(set);
+	cpa->mask_clr = __pgprot(clr);
 
-int set_direct_map_default_noflush(struct page *page, unsigned int numpages)
-{
-	return set_direct_map(page, numpages,
-			      __pgprot(PTE_PRESENT_VALID_KERNEL | PTE_WRITE),
-			      __pgprot(PTE_PRESENT_INVALID | PTE_RDONLY));
+	return 0;
 }
 
 int __set_memory_enc_dec(unsigned long addr, int numpages, bool encrypt)
@@ -372,7 +332,10 @@ void __kernel_map_pages(struct page *page, int numpages, int enable)
 	if (!can_set_direct_map())
 		return;
 
-	set_memory_valid((unsigned long)page_address(page), numpages, enable);
+	if (enable)
+		set_memory_p((unsigned long)page_address(page), numpages);
+	else
+		set_memory_np((unsigned long)page_address(page), numpages);
 }
 #endif /* CONFIG_DEBUG_PAGEALLOC */
 
