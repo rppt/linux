@@ -1121,7 +1121,7 @@ static int adjust_direct_map(u64 pfn, int rmp_level)
 		return 0;
 
 	npages = page_level_size(rmp_level) / PAGE_SIZE;
-	ret = set_memory_4k(vaddr, npages);
+	ret = set_memory_pte(vaddr, npages);
 	if (ret)
 		pr_warn("Failed to split direct map for PFN 0x%llx, ret: %d\n",
 			pfn, ret);

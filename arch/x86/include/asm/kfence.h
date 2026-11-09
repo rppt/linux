@@ -31,7 +31,7 @@ static inline bool arch_kfence_init_pool(void)
 			return false;
 
 		if (level != PG_LEVEL_4K)
-			set_memory_4k(addr, 1);
+			set_memory_pte(addr, 1);
 	}
 
 	return true;
