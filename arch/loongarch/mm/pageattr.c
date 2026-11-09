@@ -43,45 +43,27 @@ void arch_cpa_flush(struct cpa_data *cpa)
 	flush_tlb_kernel_range(cpa->addr, cpa->addr + cpa->numpages * PAGE_SIZE);
 }
 
-static int __set_memory(unsigned long addr, int numpages, pgprot_t set_mask, pgprot_t clear_mask)
+int arch_set_memory_masks(struct cpa_data *cpa, unsigned int ops)
 {
-	struct cpa_data cpa = {
-		.addr = addr,
-		.numpages = numpages,
-		.mask_set = set_mask,
-		.mask_clr = clear_mask,
-	};
+	unsigned long set = 0, clr = 0;
 
-	return set_memory(&cpa);
-}
-int set_memory_x(unsigned long addr, int numpages)
-{
-	if (addr < vm_map_base)
+	if (ops & (CPA_OP_NP | CPA_OP_P | CPA_OP_PTE))
+		return -EOPNOTSUPP;
+
+	if (cpa->addr < vm_map_base)
 		return 0;
 
-	return __set_memory(addr, numpages, __pgprot(0), __pgprot(_PAGE_NO_EXEC));
-}
+	if (ops & CPA_OP_RO)
+		clr |= _PAGE_WRITE | _PAGE_DIRTY;
+	if (ops & CPA_OP_RW)
+		set |= _PAGE_WRITE | _PAGE_DIRTY;
+	if (ops & CPA_OP_X)
+		clr |= _PAGE_NO_EXEC;
+	if (ops & CPA_OP_NX)
+		set |= _PAGE_NO_EXEC;
 
-int set_memory_nx(unsigned long addr, int numpages)
-{
-	if (addr < vm_map_base)
-		return 0;
+	cpa->mask_set = __pgprot(set);
+	cpa->mask_clr = __pgprot(clr);
 
-	return __set_memory(addr, numpages, __pgprot(_PAGE_NO_EXEC), __pgprot(0));
-}
-
-int set_memory_ro(unsigned long addr, int numpages)
-{
-	if (addr < vm_map_base)
-		return 0;
-
-	return __set_memory(addr, numpages, __pgprot(0), __pgprot(_PAGE_WRITE | _PAGE_DIRTY));
-}
-
-int set_memory_rw(unsigned long addr, int numpages)
-{
-	if (addr < vm_map_base)
-		return 0;
-
-	return __set_memory(addr, numpages, __pgprot(_PAGE_WRITE | _PAGE_DIRTY), __pgprot(0));
+	return 0;
 }
