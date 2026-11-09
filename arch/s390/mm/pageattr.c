@@ -295,57 +295,38 @@ int arch_cpa_process_alias(struct cpa_data *cpa)
 	return cpa_change_alias(cpa, &alias_cpa);
 }
 
-DEFINE_MUTEX(cpa_mutex);
-
-int __set_memory(unsigned long addr, unsigned long numpages, unsigned long flags)
+int arch_set_memory_masks(struct cpa_data *cpa, unsigned int ops)
 {
-	struct cpa_data cpa = {
-		.addr = addr & PAGE_MASK,
-		.numpages = numpages,
-	};
 	unsigned long set = 0, clr = 0;
-	int rc;
+
+	if (ops & (CPA_OP_NP | CPA_OP_P))
+		return -EOPNOTSUPP;
 
 	if (!cpu_has_nx())
-		flags &= ~(SET_MEMORY_NX | SET_MEMORY_X);
-	if (!flags)
-		return 0;
-	if (flags & SET_MEMORY_RO) {
+		ops &= ~(CPA_OP_NX | CPA_OP_X);
+	if (ops & CPA_OP_RO) {
 		clr |= _PAGE_WRITE;
 		set |= _PAGE_PROTECT;
-	} else if (flags & SET_MEMORY_RW) {
+	} else if (ops & CPA_OP_RW) {
 		set |= _PAGE_WRITE | _PAGE_DIRTY | _PAGE_SOFT_DIRTY;
 		clr |= _PAGE_PROTECT;
 	}
-	if (flags & SET_MEMORY_NX)
+	if (ops & CPA_OP_NX)
 		set |= _PAGE_NOEXEC;
-	else if (flags & SET_MEMORY_X)
+	else if (ops & CPA_OP_X)
 		clr |= _PAGE_NOEXEC;
-	if (flags & SET_MEMORY_INV) {
+	if (ops & CPA_OP_DIRECT_MAP_INVALID) {
 		set |= _PAGE_INVALID;
-	} else if (flags & SET_MEMORY_DEF) {
+	} else if (ops & CPA_OP_DIRECT_MAP_DEFAULT) {
 		clr = ~PAGE_MASK;
 		set = pgprot_val(PAGE_KERNEL);
 	}
-	if (flags & SET_MEMORY_4K)
-		cpa.flags |= CPA_REQ_SPLIT;
-	cpa.mask_set = __pgprot(set);
-	cpa.mask_clr = __pgprot(clr);
+	if (ops & CPA_OP_PTE)
+		cpa->flags |= CPA_REQ_SPLIT;
+	cpa->mask_set = __pgprot(set);
+	cpa->mask_clr = __pgprot(clr);
 
-	mutex_lock(&cpa_mutex);
-	rc = set_memory(&cpa);
-	mutex_unlock(&cpa_mutex);
-	return rc;
-}
-
-int set_direct_map_invalid_noflush(struct page *page, unsigned int nr)
-{
-	return __set_memory((unsigned long)page_to_virt(page), nr, SET_MEMORY_INV);
-}
-
-int set_direct_map_default_noflush(struct page *page, unsigned int nr)
-{
-	return __set_memory((unsigned long)page_to_virt(page), nr, SET_MEMORY_DEF);
+	return 0;
 }
 
 bool kernel_page_present(struct page *page)
