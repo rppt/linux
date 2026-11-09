@@ -2656,7 +2656,7 @@ void __init arch_cpu_finalize_init(void)
 		 * very little benefit for that case.
 		 */
 		if (!direct_gbpages)
-			set_memory_4k((unsigned long)__va(0), 1);
+			set_memory_pte((unsigned long)__va(0), 1);
 	} else {
 		fpu__init_check_bugs();
 	}

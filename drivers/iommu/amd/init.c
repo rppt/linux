@@ -856,7 +856,7 @@ void *__init iommu_alloc_4k_pages(struct amd_iommu *iommu, gfp_t gfp,
 	if (!buf)
 		return NULL;
 	if (check_feature(FEATURE_SNP) &&
-	    set_memory_4k((unsigned long)buf, size / PAGE_SIZE)) {
+	    set_memory_pte((unsigned long)buf, size / PAGE_SIZE)) {
 		iommu_free_pages(buf);
 		return NULL;
 	}
