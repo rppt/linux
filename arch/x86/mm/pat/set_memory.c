@@ -45,8 +45,10 @@ struct cpa_data {
 	pgprot_t	mask_set;
 	pgprot_t	mask_clr;
 	unsigned long	numpages;
-	unsigned long	curpage;
 	unsigned long	pfn;
+	unsigned long	curpage;
+	unsigned long	curpages;
+	unsigned long	curpfn;
 	unsigned int	flags;
 	unsigned int	state;
 	struct page	**pages;
@@ -1165,8 +1167,8 @@ static int __should_split_large_page(struct cpa_data *cpa,
 	 * page starting at address:
 	 */
 	numpages = (lpaddr + psize - address) >> PAGE_SHIFT;
-	if (numpages < cpa->numpages)
-		cpa->numpages = numpages;
+	if (numpages < cpa->curpages)
+		cpa->curpages = numpages;
 
 	req_prot = cpa_req_prot(cpa, leaf);
 
@@ -1175,7 +1177,7 @@ static int __should_split_large_page(struct cpa_data *cpa,
 	 * offset of the virtual address:
 	 */
 	pfn = old_pfn + ((address & (psize - 1)) >> PAGE_SHIFT);
-	cpa->pfn = pfn;
+	cpa->curpfn = pfn;
 
 	numpages = psize >> PAGE_SHIFT;
 
@@ -1211,7 +1213,7 @@ static int __should_split_large_page(struct cpa_data *cpa,
 	/*
 	 * If the requested range does not cover the full page, split it up
 	 */
-	if (address != lpaddr || cpa->numpages != numpages)
+	if (address != lpaddr || cpa->curpages != numpages)
 		return 1;
 
 	/* All checks passed. Update the large page mapping. */
@@ -1819,7 +1821,7 @@ static int populate_pud(struct cpa_data *cpa, unsigned long start, p4d_t *p4d,
 	long cur_pages = 0;
 	pgprot_t pud_pgprot;
 
-	end = start + (cpa->numpages << PAGE_SHIFT);
+	end = start + (cpa->curpages << PAGE_SHIFT);
 
 	/*
 	 * Not on a Gb page boundary? => map everything up to it with
@@ -1831,7 +1833,7 @@ static int populate_pud(struct cpa_data *cpa, unsigned long start, p4d_t *p4d,
 
 		pre_end   = min_t(unsigned long, end, next_page);
 		cur_pages = (pre_end - start) >> PAGE_SHIFT;
-		cur_pages = min_t(int, (int)cpa->numpages, cur_pages);
+		cur_pages = min_t(int, (int)cpa->curpages, cur_pages);
 
 		pud = pud_offset(p4d, start);
 
@@ -1851,7 +1853,7 @@ static int populate_pud(struct cpa_data *cpa, unsigned long start, p4d_t *p4d,
 	}
 
 	/* We mapped them all? */
-	if (cpa->numpages == cur_pages)
+	if (cpa->curpages == cur_pages)
 		return cur_pages;
 
 	pud = pud_offset(p4d, start);
@@ -1879,7 +1881,7 @@ static int populate_pud(struct cpa_data *cpa, unsigned long start, p4d_t *p4d,
 			if (alloc_pmd_page(pud))
 				return -1;
 
-		tmp = populate_pmd(cpa, start, end, cpa->numpages - cur_pages,
+		tmp = populate_pmd(cpa, start, end, cpa->curpages - cur_pages,
 				   pud, pgprot);
 		if (tmp < 0)
 			return cur_pages;
@@ -1942,11 +1944,11 @@ static int populate_pgd(struct cpa_data *cpa, unsigned long addr)
 		 * added to it.
 		 */
 		unmap_pud_range(p4d, addr,
-				addr + (cpa->numpages << PAGE_SHIFT));
+				addr + (cpa->curpages << PAGE_SHIFT));
 		return ret;
 	}
 
-	cpa->numpages = ret;
+	cpa->curpages = ret;
 	return 0;
 }
 
@@ -1965,23 +1967,23 @@ static int __cpa_process_fault(struct cpa_data *cpa, unsigned long vaddr)
 	 * Ignore all non primary paths.
 	 */
 	if (cpa->state & CPA_ST_ALIAS) {
-		cpa->numpages = 1;
+		cpa->curpages = 1;
 		return 0;
 	}
 
 	/*
 	 * Ignore the NULL PTE for kernel identity mapping, as it is expected
 	 * to have holes.
-	 * Also set numpages to '1' indicating that we processed cpa req for
-	 * one virtual address page and its pfn. TBD: numpages can be set based
+	 * Also set curpages to '1' indicating that we processed cpa req for
+	 * one virtual address page and its pfn. TBD: curpages can be set based
 	 * on the initial value and the level returned by lookup_address().
 	 */
 	if (cpa_is_direct_map(vaddr)) {
-		cpa->numpages = 1;
-		cpa->pfn = __pa(vaddr) >> PAGE_SHIFT;
+		cpa->curpages = 1;
+		cpa->curpfn = __pa(vaddr) >> PAGE_SHIFT;
 		return 0;
 
-	} else if (__cpa_pfn_in_highmap(cpa->pfn)) {
+	} else if (__cpa_pfn_in_highmap(cpa->curpfn)) {
 		/* Faults in the highmap are OK, so do not warn: */
 		return -EFAULT;
 	} else {
@@ -2011,7 +2013,7 @@ repeat:
 		cpa_inc_pte_install();
 
 		new_prot = cpa_new_prot(cpa, &leaf);
-		cpa->pfn = pfn;
+		cpa->curpfn = pfn;
 		/*
 		 * Do we really change anything ?
 		 */
@@ -2020,7 +2022,7 @@ repeat:
 				       cpa_pte(leaf.level, pfn, new_prot));
 			cpa->state |= CPA_ST_FLUSHTLB;
 		}
-		cpa->numpages = 1;
+		cpa->curpages = 1;
 		return 0;
 	}
 
@@ -2058,7 +2060,7 @@ static int cpa_process_alias(struct cpa_data *cpa)
 	unsigned long vaddr;
 	int ret;
 
-	if (!pfn_range_is_mapped(cpa->pfn, cpa->pfn + 1))
+	if (!pfn_range_is_mapped(cpa->curpfn, cpa->curpfn + 1))
 		return 0;
 
 	/*
@@ -2069,7 +2071,8 @@ static int cpa_process_alias(struct cpa_data *cpa)
 	if (!cpa_is_direct_map(vaddr)) {
 
 		alias_cpa = *cpa;
-		alias_cpa.addr = (unsigned long)__va(cpa->pfn << PAGE_SHIFT);
+		alias_cpa.addr = (unsigned long)__va(cpa->curpfn << PAGE_SHIFT);
+		alias_cpa.numpages = cpa->curpages;
 		alias_cpa.flags &= ~CPA_REQ_PAGES_ARRAY;
 		alias_cpa.state &= ~CPA_ST_FLUSHTLB;
 		alias_cpa.state |= CPA_ST_ALIAS;
@@ -2095,10 +2098,11 @@ static int cpa_process_alias(struct cpa_data *cpa)
 	 * to touch the high mapped kernel as well:
 	 */
 	if (!within(vaddr, (unsigned long)_text, _brk_end) &&
-	    __cpa_pfn_in_highmap(cpa->pfn)) {
+	    __cpa_pfn_in_highmap(cpa->curpfn)) {
 		alias_cpa = *cpa;
-		alias_cpa.addr = (cpa->pfn << PAGE_SHIFT) +
+		alias_cpa.addr = (cpa->curpfn << PAGE_SHIFT) +
 				 __START_KERNEL_map - phys_base;
+		alias_cpa.numpages = cpa->curpages;
 		alias_cpa.flags &= ~CPA_REQ_PAGES_ARRAY;
 		alias_cpa.state &= ~CPA_ST_FLUSHTLB;
 		alias_cpa.state |= CPA_ST_ALIAS;
@@ -2128,8 +2132,7 @@ static int cpa_process_alias(struct cpa_data *cpa)
 
 static int __change_page_attr_set_clr(struct cpa_data *cpa)
 {
-	unsigned long numpages = cpa->numpages;
-	unsigned long rempages = numpages;
+	unsigned long rempages = cpa->numpages;
 	bool lock = true;
 	int ret = 0;
 
@@ -2153,10 +2156,10 @@ static int __change_page_attr_set_clr(struct cpa_data *cpa)
 		 * Store the remaining nr of pages for the large page
 		 * preservation check.
 		 */
-		cpa->numpages = rempages;
+		cpa->curpages = rempages;
 		/* for array changes, we can't use large page */
 		if (cpa->flags & CPA_REQ_PAGES_ARRAY)
-			cpa->numpages = 1;
+			cpa->curpages = 1;
 
 		if (lock) {
 			guard(spinlock)(&cpa_lock);
@@ -2179,17 +2182,15 @@ static int __change_page_attr_set_clr(struct cpa_data *cpa)
 		 * CPA operation. Either a large page has been
 		 * preserved or a single page update happened.
 		 */
-		if (WARN_ON_ONCE(cpa->numpages > rempages || !cpa->numpages)) {
+		if (WARN_ON_ONCE(cpa->curpages > rempages || !cpa->curpages)) {
 			ret = -EINVAL;
 			goto out;
 		}
-		rempages -= cpa->numpages;
-		cpa->curpage += cpa->numpages;
+		rempages -= cpa->curpages;
+		cpa->curpage += cpa->curpages;
 	}
 
 out:
-	/* Restore the original numpages */
-	cpa->numpages = numpages;
 	return ret;
 }
 
