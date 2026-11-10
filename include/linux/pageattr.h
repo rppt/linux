@@ -207,6 +207,27 @@ static inline int arch_cpa_split_leaf(struct cpa_data *cpa,
 }
 #endif
 
+/**
+ * arch_cpa_can_split() - check if a large page can be split
+ * @cpa: the request
+ * @leaf: the large page
+ *
+ * Called before the page table for the split is allocated.
+ *
+ * Return: true if arch_cpa_split_leaf() can split @leaf.
+ */
+#ifndef arch_cpa_can_split
+static inline bool arch_cpa_can_split(struct cpa_data *cpa,
+				      struct cpa_leaf *leaf)
+{
+#ifdef arch_cpa_split_leaf
+	return true;
+#else
+	return false;
+#endif
+}
+#endif
+
 #ifndef arch_cpa_alloc_pgtable
 /**
  * arch_cpa_alloc_pgtable() - allocate the page table for a split
