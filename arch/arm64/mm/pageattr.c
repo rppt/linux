@@ -120,6 +120,46 @@ void arch_cpa_flush(struct cpa_data *cpa)
 	}
 }
 
+bool arch_cpa_can_split(struct cpa_data *cpa, struct cpa_leaf *leaf)
+{
+	if (system_capabilities_finalized())
+		return system_supports_bbml3();
+
+	return num_online_cpus() == 1 && cpu_supports_bbml3();
+}
+
+int arch_cpa_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf,
+			void *table)
+{
+	bool to_cont = !(cpa->flags & CPA_REQ_SPLIT);
+	enum pgtable_level level = leaf->level;
+	pte_t *kpte = leaf->kpte;
+	pmd_t *pmdp;
+	pud_t *pudp;
+
+	if (cpa_leaf_entries(leaf) > 1) {
+		if (level == PGTABLE_LEVEL_PTE)
+			split_contpte(kpte);
+		else
+			split_contpmd((pmd_t *)kpte);
+		return 0;
+	}
+
+	if (level == PGTABLE_LEVEL_PMD) {
+		pmdp = (pmd_t *)kpte;
+		split_pmd(pmdp, pmdp_get(pmdp), table, to_cont);
+		return 0;
+	}
+
+	if (level == PGTABLE_LEVEL_PUD && CONFIG_PGTABLE_LEVELS > 2) {
+		pudp = (pud_t *)kpte;
+		split_pud(pudp, pudp_get(pudp), table, to_cont);
+		return 0;
+	}
+
+	return -EINVAL;
+}
+
 bool rodata_full __ro_after_init = true;
 
 bool can_set_direct_map(void)
@@ -173,10 +213,6 @@ static int __change_memory_common(unsigned long start, unsigned long size,
 	};
 	int ret;
 
-	ret = split_kernel_leaf_mapping(start, start + size);
-	if (WARN_ON_ONCE(ret))
-		return ret;
-
 	lazy_mmu_mode_enable();
 	ret = change_page_attr(&cpa);
 	lazy_mmu_mode_disable();
@@ -224,30 +260,6 @@ static int change_memory_common(unsigned long addr, int numpages,
 	     (unsigned long)kasan_reset_tag(area->addr) + area->size) ||
 	    ((area->flags & (VM_ALLOC | VM_ALLOW_HUGE_VMAP)) != VM_ALLOC))
 		return -EINVAL;
-
-	/*
-	 * If we are manipulating read-only permissions, apply the same
-	 * change to the linear mapping of the pages that back this VM area.
-	 */
-	if (rodata_full && (pgprot_val(set_mask) == PTE_RDONLY ||
-			    pgprot_val(clear_mask) == PTE_RDONLY)) {
-		unsigned long idx = ((unsigned long)kasan_reset_tag((void *)start) -
-				     (unsigned long)kasan_reset_tag(area->addr))
-				    >> PAGE_SHIFT;
-		unsigned long alias;
-
-		for (; numpages; idx++, numpages--) {
-			alias = (unsigned long)page_address(area->pages[idx]);
-			ret = split_kernel_leaf_mapping(alias,
-							alias + PAGE_SIZE);
-			if (WARN_ON_ONCE(ret))
-				return ret;
-		}
-	}
-
-	ret = split_kernel_leaf_mapping(start, end);
-	if (WARN_ON_ONCE(ret))
-		return ret;
 
 	lazy_mmu_mode_enable();
 	ret = change_page_attr(&cpa);
@@ -302,10 +314,6 @@ static int __set_memory_valid(unsigned long addr, int numpages, int enable,
 		cpa.mask_clr = __pgprot(PTE_PRESENT_VALID_KERNEL);
 	}
 
-	ret = split_kernel_leaf_mapping(addr, addr + PAGE_SIZE * numpages);
-	if (WARN_ON_ONCE(ret))
-		return ret;
-
 	lazy_mmu_mode_enable();
 	ret = change_page_attr_noflush(&cpa);
 	lazy_mmu_mode_disable();
@@ -338,11 +346,6 @@ static int set_direct_map(struct page *page, unsigned int numpages,
 
 	if (!can_set_direct_map())
 		return 0;
-
-	ret = split_kernel_leaf_mapping(cpa.addr,
-					cpa.addr + PAGE_SIZE * numpages);
-	if (WARN_ON_ONCE(ret))
-		return ret;
 
 	lazy_mmu_mode_enable();
 	ret = change_page_attr_noflush(&cpa);
