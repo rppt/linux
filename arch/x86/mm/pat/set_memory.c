@@ -1104,12 +1104,32 @@ static pgprot_t cpa_new_prot(struct cpa_data *cpa, struct cpa_leaf *leaf)
 	int warnlvl = CPA_PROTECT;
 	unsigned long lpsize = 0;
 	unsigned long numpages;
+	pgprot_t chk_prot;
+	bool conflict;
 
 	numpages = size >> PAGE_SHIFT;
 
 	if (level != PGTABLE_LEVEL_PTE) {
-		warnlvl = CPA_DETECT;
-		lpsize = size;
+		/*
+		 * Sanity check that the existing mapping is correct versus the
+		 * static protections. static_protections() guards against
+		 * !PRESENT, so no extra conditional required here.
+		 */
+		chk_prot = static_protections(old_prot, addr, pfn, numpages,
+					      size, CPA_CONFLICT);
+		conflict = pgprot_val(chk_prot) != pgprot_val(old_prot);
+
+		if (WARN_ON_ONCE(conflict)) {
+			/*
+			 * Enforce the static protections on the whole large
+			 * page, so that it is split, and tell the split code
+			 * to enforce them on the new entries.
+			 */
+			cpa->state |= CPA_ST_STATIC_PROT;
+		} else {
+			warnlvl = CPA_DETECT;
+			lpsize = size;
+		}
 	}
 
 	prot = static_protections(prot, addr, pfn, numpages, lpsize, warnlvl);
@@ -1122,11 +1142,11 @@ static int __should_split_large_page(struct cpa_data *cpa,
 {
 	unsigned long address = __cpa_addr(cpa, cpa->curpage);
 	enum pgtable_level level = leaf->level;
-	pgprot_t new_prot, req_prot, chk_prot;
 	unsigned long lpaddr = leaf->addr;
 	unsigned long old_pfn = leaf->pfn;
 	unsigned long psize = leaf->size;
 	pgprot_t old_prot = leaf->prot;
+	pgprot_t new_prot, req_prot;
 	unsigned long numpages, pfn;
 	pte_t *kpte = leaf->kpte;
 	pte_t new_pte;
@@ -1162,43 +1182,6 @@ static int __should_split_large_page(struct cpa_data *cpa,
 	numpages = psize >> PAGE_SHIFT;
 
 	/*
-	 * Sanity check that the existing mapping is correct versus the static
-	 * protections. static_protections() guards against !PRESENT, so no
-	 * extra conditional required here.
-	 */
-	chk_prot = static_protections(old_prot, lpaddr, old_pfn, numpages,
-				      psize, CPA_CONFLICT);
-
-	if (WARN_ON_ONCE(pgprot_val(chk_prot) != pgprot_val(old_prot))) {
-		/*
-		 * Split the large page and tell the split code to
-		 * enforce static protections.
-		 */
-		cpa->state |= CPA_ST_STATIC_PROT;
-		return 1;
-	}
-
-	/*
-	 * Optimization: If the requested pgprot is the same as the current
-	 * pgprot, then the large page can be preserved and no updates are
-	 * required independent of alignment and length of the requested
-	 * range. The above already established that the current pgprot is
-	 * correct, which in consequence makes the requested pgprot correct
-	 * as well if it is the same. The static protection scan below will
-	 * not come to a different conclusion.
-	 */
-	if (pgprot_val(req_prot) == pgprot_val(old_prot)) {
-		cpa_inc_lp_sameprot(level);
-		return 0;
-	}
-
-	/*
-	 * If the requested range does not cover the full page, split it up
-	 */
-	if (address != lpaddr || cpa->numpages != numpages)
-		return 1;
-
-	/*
 	 * Check whether the requested pgprot is conflicting with a static
 	 * protection requirement in the large page.
 	 */
@@ -1214,6 +1197,23 @@ static int __should_split_large_page(struct cpa_data *cpa,
 	 * extra code and cycles for the common case.
 	 */
 	if (pgprot_val(req_prot) != pgprot_val(new_prot))
+		return 1;
+
+	/*
+	 * Optimization: If the requested pgprot is the same as the current
+	 * pgprot, then the large page can be preserved and no updates are
+	 * required independent of alignment and length of the requested
+	 * range.
+	 */
+	if (pgprot_val(req_prot) == pgprot_val(old_prot)) {
+		cpa_inc_lp_sameprot(level);
+		return 0;
+	}
+
+	/*
+	 * If the requested range does not cover the full page, split it up
+	 */
+	if (address != lpaddr || cpa->numpages != numpages)
 		return 1;
 
 	/* All checks passed. Update the large page mapping. */
