@@ -2228,12 +2228,13 @@ static int change_page_attr_set_clr(unsigned long addr, int numpages,
 	/*
 	 * On error; flush everything to be sure.
 	 */
-	if (ret) {
-		cpa_flush_all(cache);
-		goto out;
-	}
+	if (ret)
+		cpa.state |= CPA_ST_FLUSH_ALL;
 
 	cpa_flush(&cpa, cache);
+
+	if (ret)
+		goto out;
 
 	if (!(cpa.flags & CPA_REQ_COLLAPSE))
 		goto out;
