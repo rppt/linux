@@ -65,7 +65,8 @@ struct cpa_leaf {
 #define CPA_REQ_SPLIT		0x08 /* split large pages */
 /*
  * The range is mapped with PAGE_SIZE entries that nothing splits or collapses
- * concurrently: no lock, no sleep, no split. change_page_attr_noflush() only.
+ * concurrently: no lock, no sleep, no split and no aliases.
+ * change_page_attr_noflush() only.
  */
 #define CPA_REQ_ATOMIC		0x10
 

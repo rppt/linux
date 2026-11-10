@@ -532,7 +532,7 @@ int change_page_attr_noflush(struct cpa_data *cpa)
 			goto out;
 
 		if (!(cpa->state & CPA_ST_ALIAS) &&
-		    !(cpa->flags & CPA_REQ_NO_CHECK_ALIAS)) {
+		    !(cpa->flags & (CPA_REQ_NO_CHECK_ALIAS | CPA_REQ_ATOMIC))) {
 			ret = arch_cpa_process_alias(cpa);
 			if (ret)
 				goto out;
@@ -574,6 +574,9 @@ int cpa_change_alias(struct cpa_data *cpa, struct cpa_data *alias)
 int change_page_attr(struct cpa_data *cpa)
 {
 	int ret;
+
+	if (WARN_ON_ONCE(cpa->flags & CPA_REQ_ATOMIC))
+		return -EINVAL;
 
 	if (!(cpa->flags & CPA_REQ_PAGES_ARRAY) &&
 	    WARN_ON_ONCE(cpa->addr & ~PAGE_MASK))
