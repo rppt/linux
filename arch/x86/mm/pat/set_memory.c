@@ -72,9 +72,9 @@ enum cpa_warn {
 static const int cpa_warn_level = CPA_PROTECT;
 
 /*
- * Serialize cpa() using cpa_lock so that we don't allow any other cpu, with
- * stale large tlb entries, to change the page attribute in parallel to some
- * other cpu splitting a large page entry along with changing the attribute.
+ * cpa_lock serializes the page table updates of CPA, so that a split or a
+ * collapse of a large page cannot race with a change of the entries it
+ * replaces.
  */
 static DEFINE_SPINLOCK(cpa_lock);
 
@@ -1188,13 +1188,8 @@ static int __should_split_large_page(struct cpa_data *cpa,
 	new_prot = cpa_new_prot(cpa, leaf);
 
 	/*
-	 * If there is a conflict, split the large page.
-	 *
-	 * There used to be a 4k wise evaluation trying really hard to
-	 * preserve the large pages, but experimentation has shown, that this
-	 * does not help at all. There might be corner cases which would
-	 * preserve one large page occasionally, but it's really not worth the
-	 * extra code and cycles for the common case.
+	 * If there is a conflict, split the large page. Evaluating the small
+	 * pages one by one to preserve the large page anyway does not pay off.
 	 */
 	if (pgprot_val(req_prot) != pgprot_val(new_prot))
 		return 1;
@@ -2032,9 +2027,8 @@ repeat:
 	 */
 	do_split = should_split_large_page(cpa, &leaf);
 	/*
-	 * When the range fits into the existing large page,
-	 * return. cp->numpages and cpa->tlbflush have been updated in
-	 * try_large_page:
+	 * When the range fits into the existing large page, return.
+	 * should_split_large_page() updated the step and the flush state.
 	 */
 	if (do_split <= 0)
 		return do_split;
