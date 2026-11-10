@@ -12,7 +12,7 @@
 
 static inline bool kfence_protect_page(unsigned long addr, bool protect)
 {
-	set_memory_valid(addr, 1, !protect);
+	set_memory_valid_atomic(addr, 1, !protect);
 
 	return true;
 }
