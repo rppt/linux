@@ -74,7 +74,6 @@ static DEFINE_SPINLOCK(cpa_lock);
 #define CPA_PAGES_ARRAY		0x04
 #define CPA_NO_CHECK_ALIAS	0x08 /* Do not search for aliases */
 #define CPA_COLLAPSE		0x10 /* try to collapse large pages */
-#define CPA_DEBUG_PAGEALLOC	0x20
 
 static inline pgprot_t cachemode2pgprot(enum page_cache_mode pcm)
 {
@@ -2020,7 +2019,6 @@ static int __change_page_attr_set_clr(struct cpa_data *cpa, int primary)
 {
 	unsigned long numpages = cpa->numpages;
 	unsigned long rempages = numpages;
-	bool lock = true;
 	int ret = 0;
 
 	/*
@@ -2029,29 +2027,6 @@ static int __change_page_attr_set_clr(struct cpa_data *cpa, int primary)
 	if (!(pgprot_val(cpa->mask_set) | pgprot_val(cpa->mask_clr)) &&
 	    !cpa->force_split)
 		return ret;
-
-	/*
-	 * DEBUG_PAGEALLOC is special; it is called from any context the
-	 * page-allocator is, which violates the normal cpa_lock locking
-	 * rules.
-	 *
-	 * However, since it is part of the page-allocator, things are still
-	 * properly serialized by the page-allocator locking and the fact that
-	 * when a page is owned by the page-allocator, it isn't owned by
-	 * anybody else. That is, you *SHOULD NOT* be calling cpa() on memory
-	 * that isn't allocated.
-	 *
-	 * Additionally, DEBUG_PAGEALLOC ensures (per probe_page_size_mask())
-	 * that the kernel mapping is 4k pages, therefore there are no large
-	 * pages to split/collapse.
-	 *
-	 * Furthermore, the page-allocator strictly manages pages that
-	 * *exist*, avoiding pgd_lock.
-	 *
-	 * Therefore, it is safe to not take cpa_lock.
-	 */
-	if (debug_pagealloc_enabled() && (cpa->flags & CPA_DEBUG_PAGEALLOC))
-		lock = false;
 
 	while (rempages) {
 		/*
@@ -2063,12 +2038,8 @@ static int __change_page_attr_set_clr(struct cpa_data *cpa, int primary)
 		if (cpa->flags & CPA_PAGES_ARRAY)
 			cpa->numpages = 1;
 
-		if (lock) {
-			guard(spinlock)(&cpa_lock);
+		scoped_guard(spinlock, &cpa_lock)
 			ret = __change_page_attr(cpa, primary);
-		} else {
-			ret = __change_page_attr(cpa, primary);
-		}
 		if (ret)
 			goto out;
 
@@ -2658,14 +2629,14 @@ int set_pages_rw(struct page *page, int numpages)
 	return set_memory_rw(addr, numpages);
 }
 
-static int __set_pages_p(struct page *page, int numpages, unsigned int cpa_flags)
+static int __set_pages_p(struct page *page, int numpages)
 {
 	struct cpa_data cpa = { .addr = (unsigned long)page_address(page),
 				.pgd = NULL,
 				.numpages = numpages,
 				.mask_set = __pgprot(_PAGE_PRESENT | _PAGE_RW),
 				.mask_clr = __pgprot(0),
-				.flags = CPA_NO_CHECK_ALIAS | cpa_flags };
+				.flags = CPA_NO_CHECK_ALIAS };
 
 	/*
 	 * No alias checking needed for setting present flag. otherwise,
@@ -2676,14 +2647,14 @@ static int __set_pages_p(struct page *page, int numpages, unsigned int cpa_flags
 	return __change_page_attr_set_clr(&cpa, 1);
 }
 
-static int __set_pages_np(struct page *page, int numpages, unsigned int cpa_flags)
+static int __set_pages_np(struct page *page, int numpages)
 {
 	struct cpa_data cpa = { .addr = (unsigned long)page_address(page),
 				.pgd = NULL,
 				.numpages = numpages,
 				.mask_set = __pgprot(0),
 				.mask_clr = __pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_DIRTY),
-				.flags = CPA_NO_CHECK_ALIAS | cpa_flags };
+				.flags = CPA_NO_CHECK_ALIAS };
 
 	/*
 	 * No alias checking needed for setting not present flag. otherwise,
@@ -2696,17 +2667,23 @@ static int __set_pages_np(struct page *page, int numpages, unsigned int cpa_flag
 
 int set_direct_map_invalid_noflush(struct page *page, unsigned int nr)
 {
-	return __set_pages_np(page, nr, 0);
+	return __set_pages_np(page, nr);
 }
 
 int set_direct_map_default_noflush(struct page *page, unsigned int nr)
 {
-	return __set_pages_p(page, nr, 0);
+	return __set_pages_p(page, nr);
 }
 
 #ifdef CONFIG_DEBUG_PAGEALLOC
 void __kernel_map_pages(struct page *page, int numpages, int enable)
 {
+	unsigned long addr = (unsigned long)page_address(page);
+	unsigned int level;
+	pte_t *kpte, pte;
+	pgprot_t prot;
+	int i;
+
 	if (PageHighMem(page))
 		return;
 	if (!enable) {
@@ -2715,14 +2692,40 @@ void __kernel_map_pages(struct page *page, int numpages, int enable)
 	}
 
 	/*
-	 * The return value is ignored as the calls cannot fail.
-	 * Large pages for identity mappings are not used at boot time
-	 * and hence no memory allocations during large page split.
+	 * DEBUG_PAGEALLOC is special; it is called from any context the
+	 * page-allocator is, which violates the normal cpa_lock locking
+	 * rules.
+	 *
+	 * However, since it is part of the page-allocator, things are still
+	 * properly serialized by the page-allocator locking and the fact that
+	 * when a page is owned by the page-allocator, it isn't owned by
+	 * anybody else. That is, you *SHOULD NOT* be calling cpa() on memory
+	 * that isn't allocated.
+	 *
+	 * Additionally, DEBUG_PAGEALLOC ensures (per probe_page_size_mask())
+	 * that the kernel mapping is 4k pages, therefore there are no large
+	 * pages to split/collapse.
+	 *
+	 * Furthermore, the page-allocator strictly manages pages that
+	 * *exist*, avoiding pgd_lock.
+	 *
+	 * Therefore, it is safe to not take cpa_lock.
 	 */
-	if (enable)
-		__set_pages_p(page, numpages, CPA_DEBUG_PAGEALLOC);
-	else
-		__set_pages_np(page, numpages, CPA_DEBUG_PAGEALLOC);
+	for (i = 0; i < numpages; i++, addr += PAGE_SIZE) {
+		kpte = lookup_address(addr, &level);
+		if (WARN_ON_ONCE(!kpte || level != PG_LEVEL_4K))
+			continue;
+
+		pte = *kpte;
+		prot = pte_pgprot(pte);
+		if (enable)
+			pgprot_val(prot) |= _PAGE_PRESENT | _PAGE_RW;
+		else
+			pgprot_val(prot) &= ~(_PAGE_PRESENT | _PAGE_RW |
+					      _PAGE_DIRTY);
+		prot = pgprot_clear_protnone_bits(prot);
+		set_pte_atomic(kpte, pfn_pte(pte_pfn(pte), prot));
+	}
 
 	/*
 	 * We should perform an IPI and flush all tlbs, but that can
