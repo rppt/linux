@@ -677,3 +677,11 @@ int set_direct_map_default_noflush(struct page *page, unsigned int nr)
 	return set_direct_map(page, nr, CPA_OP_DIRECT_MAP_DEFAULT);
 }
 #endif /* CONFIG_ARCH_HAS_SET_DIRECT_MAP */
+
+/*
+ * The testcases use internal knowledge of the implementation that shouldn't
+ * be exposed to the rest of the kernel. Include these directly here.
+ */
+#ifdef CONFIG_CPA_DEBUG
+#include "cpa-test.c"
+#endif
