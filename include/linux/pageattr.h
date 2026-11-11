@@ -98,6 +98,7 @@ pte_t *cpa_lookup(struct cpa_data *cpa, unsigned long address,
 		  struct cpa_leaf *leaf);
 int cpa_process_fault(struct cpa_data *cpa);
 int cpa_change_alias(struct cpa_data *cpa, struct cpa_data *alias);
+void cpa_flush_tlb_kernel_range(struct cpa_data *cpa);
 
 /**
  * change_page_attr_noflush() - change the protection of kernel mappings
