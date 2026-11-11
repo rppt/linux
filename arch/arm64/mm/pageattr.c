@@ -135,7 +135,6 @@ int arch_cpa_process_alias(struct cpa_data *cpa)
 	pteval_t prot = pgprot_val(cpa->mask_set) | pgprot_val(cpa->mask_clr);
 	unsigned long vaddr = cpa_addr(cpa, cpa->curpage);
 	struct cpa_data alias_cpa;
-	unsigned long alias;
 	int ret;
 
 	if (!rodata_full || !(prot & PTE_RDONLY))
@@ -145,14 +144,8 @@ int arch_cpa_process_alias(struct cpa_data *cpa)
 	if (cpa_is_direct_map(vaddr) || !pfn_valid(cpa->curpfn))
 		return 0;
 
-	alias = (unsigned long)page_address(pfn_to_page(cpa->curpfn));
-	ret = split_kernel_leaf_mapping(alias,
-					alias + cpa->curpages * PAGE_SIZE);
-	if (WARN_ON_ONCE(ret))
-		return ret;
-
 	alias_cpa = *cpa;
-	alias_cpa.addr = alias;
+	alias_cpa.addr = (unsigned long)page_address(pfn_to_page(cpa->curpfn));
 	alias_cpa.numpages = cpa->curpages;
 	pgprot_val(alias_cpa.mask_set) &= PTE_RDONLY | PTE_WRITE;
 	pgprot_val(alias_cpa.mask_clr) &= PTE_RDONLY | PTE_WRITE;
@@ -187,17 +180,9 @@ static const struct cpa_op_prot cpa_ops[CPA_OP_NR] = {
 
 int arch_set_memory_prepare(struct cpa_data *cpa, enum cpa_op op)
 {
-	unsigned long start = PAGE_ALIGN_DOWN(cpa->addr);
-	unsigned long end = start + cpa->numpages * PAGE_SIZE;
-	int ret;
-
 	if ((op == CPA_OP_DIRECT_MAP_INVALID ||
 	     op == CPA_OP_DIRECT_MAP_DEFAULT) && !can_set_direct_map())
 		return 0;
-
-	ret = split_kernel_leaf_mapping(start, end);
-	if (WARN_ON_ONCE(ret))
-		return ret;
 
 	cpa_init_op(cpa, &cpa_ops[op]);
 
@@ -285,10 +270,6 @@ static int __change_memory_common(unsigned long start, unsigned long size,
 		.flags = CPA_REQ_NO_CHECK_ALIAS,
 	};
 	int ret;
-
-	ret = split_kernel_leaf_mapping(start, start + size);
-	if (WARN_ON_ONCE(ret))
-		return ret;
 
 	lazy_mmu_mode_enable();
 	ret = change_page_attr(&cpa);
