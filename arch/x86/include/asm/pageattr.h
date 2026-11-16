@@ -13,6 +13,9 @@ static inline bool cpa_is_direct_map(unsigned long addr)
 
 #define cpa_pfn_in_direct_map(pfn)	pfn_range_is_mapped((pfn), (pfn) + 1)
 
+void arch_cpa_flush(struct cpa_data *cpa);
+#define arch_cpa_flush arch_cpa_flush
+
 pgprot_t arch_cpa_new_prot(struct cpa_data *cpa, struct cpa_leaf *leaf);
 #define arch_cpa_new_prot arch_cpa_new_prot
 

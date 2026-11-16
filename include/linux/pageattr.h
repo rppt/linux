@@ -5,6 +5,8 @@
 #include <linux/mm.h>
 #include <linux/pgtable.h>
 
+#include <asm/tlbflush.h>
+
 struct seq_file;
 
 /**
@@ -97,6 +99,7 @@ unsigned long cpa_addr(struct cpa_data *cpa, unsigned long idx);
 pte_t *cpa_lookup(struct cpa_data *cpa, unsigned long address,
 		  struct cpa_leaf *leaf);
 int cpa_process_fault(struct cpa_data *cpa);
+void cpa_flush_tlb_kernel_range(struct cpa_data *cpa);
 
 /**
  * change_page_attr_noflush() - change the protection of kernel mappings
@@ -157,7 +160,17 @@ void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot);
  * CPA_ST_FLUSH_ALL in @cpa->state means an alias of the pages changed as
  * well, or the request failed.
  */
-void arch_cpa_flush(struct cpa_data *cpa);
+#ifndef arch_cpa_flush
+static inline void arch_cpa_flush(struct cpa_data *cpa)
+{
+	if (cpa->state & CPA_ST_FLUSH_ALL) {
+		flush_tlb_all();
+		return;
+	}
+
+	cpa_flush_tlb_kernel_range(cpa);
+}
+#endif
 
 /**
  * arch_cpa_new_prot() - compute the protection a request results in
