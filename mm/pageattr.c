@@ -102,7 +102,7 @@ static int __should_split_large_page(struct cpa_data *cpa,
 {
 	unsigned long address = cpa_addr(cpa, cpa->curpage);
 	enum pgtable_level level = leaf->level;
-	pgprot_t req_prot;
+	pgprot_t new_prot, req_prot;
 	unsigned long lpaddr = leaf->addr;
 	unsigned long old_pfn = leaf->pfn;
 	unsigned long psize = leaf->size;
@@ -146,8 +146,26 @@ static int __should_split_large_page(struct cpa_data *cpa,
 	if (address != lpaddr || cpa->curpages != numpages)
 		return 1;
 
+	/*
+	 * Check whether the requested pgprot is conflicting with a static
+	 * protection requirement in the large page.
+	 */
+	new_prot = arch_cpa_new_prot(cpa, leaf);
+
+	/*
+	 * If there is a conflict, split the large page.
+	 *
+	 * There used to be a 4k wise evaluation trying really hard to
+	 * preserve the large pages, but experimentation has shown, that this
+	 * does not help at all. There might be corner cases which would
+	 * preserve one large page occasionally, but it's really not worth the
+	 * extra code and cycles for the common case.
+	 */
+	if (pgprot_val(req_prot) != pgprot_val(new_prot))
+		return 1;
+
 	/* All checks passed. Update the large page mapping. */
-	arch_cpa_modify_leaf(leaf, req_prot);
+	arch_cpa_modify_leaf(leaf, new_prot);
 	cpa->state |= CPA_ST_FLUSHTLB;
 	return 0;
 }
@@ -241,7 +259,7 @@ repeat:
 		unsigned long pfn = leaf.pfn;
 		pgprot_t new_prot;
 
-		new_prot = cpa_req_prot(cpa, &leaf);
+		new_prot = arch_cpa_new_prot(cpa, &leaf);
 		cpa->curpfn = pfn;
 		/*
 		 * Do we really change anything ?
