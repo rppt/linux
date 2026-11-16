@@ -199,6 +199,14 @@ static int cpa_process_fault(struct cpa_data *cpa)
 	unsigned long vaddr = cpa_addr(cpa, cpa->curpage);
 
 	/*
+	 * Ignore all non primary paths.
+	 */
+	if (cpa->state & CPA_ST_ALIAS) {
+		cpa->curpages = 1;
+		return 0;
+	}
+
+	/*
 	 * Ignore the NULL PTE for kernel identity mapping, as it is expected
 	 * to have holes.
 	 * Also set curpages to '1' indicating that we processed cpa req for
@@ -296,6 +304,13 @@ int change_page_attr_noflush(struct cpa_data *cpa)
 		if (ret)
 			goto out;
 
+		if (!(cpa->state & CPA_ST_ALIAS) &&
+		    !(cpa->flags & CPA_REQ_NO_CHECK_ALIAS)) {
+			ret = arch_cpa_process_alias(cpa);
+			if (ret)
+				goto out;
+		}
+
 		/*
 		 * Adjust the number of pages with the result of the
 		 * CPA operation. Either a large page has been
@@ -310,6 +325,21 @@ int change_page_attr_noflush(struct cpa_data *cpa)
 	}
 
 out:
+	return ret;
+}
+
+int cpa_change_alias(struct cpa_data *cpa, struct cpa_data *alias)
+{
+	int ret;
+
+	alias->state &= ~CPA_ST_FLUSHTLB;
+	alias->state |= CPA_ST_ALIAS;
+	alias->curpage = 0;
+
+	ret = change_page_attr_noflush(alias);
+	if (alias->state & CPA_ST_FLUSHTLB)
+		cpa->state |= CPA_ST_FLUSHTLB | CPA_ST_FLUSH_ALL;
+
 	return ret;
 }
 
@@ -400,6 +430,7 @@ static int set_direct_map(struct page *page, unsigned int nr, enum cpa_op op)
 	struct cpa_data cpa = {
 		.addr = (unsigned long)page_address(page),
 		.numpages = nr,
+		.flags = CPA_REQ_NO_CHECK_ALIAS,
 	};
 	int ret;
 
@@ -407,6 +438,12 @@ static int set_direct_map(struct page *page, unsigned int nr, enum cpa_op op)
 	if (ret)
 		return ret;
 
+	/*
+	 * No alias checking needed for setting present flag. otherwise,
+	 * we may need to break large pages for 64-bit kernel text
+	 * mappings (this adds to complexity if we want to do this from
+	 * atomic context especially). Let's keep it simple!
+	 */
 	return change_page_attr_noflush(&cpa);
 }
 

@@ -49,11 +49,13 @@ struct cpa_leaf {
 };
 
 /* cpa_data::flags */
+#define CPA_REQ_NO_CHECK_ALIAS	0x02 /* Do not search for aliases */
 #define CPA_REQ_SPLIT		0x08 /* split large pages */
 
 /* cpa_data::state */
 #define CPA_ST_FLUSHTLB		0x01
 #define CPA_ST_FLUSH_ALL	0x02
+#define CPA_ST_ALIAS		0x04
 
 #include <asm/pageattr.h>
 
@@ -74,6 +76,7 @@ static inline pgprot_t cpa_req_prot(struct cpa_data *cpa, struct cpa_leaf *leaf)
 unsigned long cpa_addr(struct cpa_data *cpa, unsigned long idx);
 pte_t *cpa_lookup(struct cpa_data *cpa, unsigned long address,
 		  struct cpa_leaf *leaf);
+int cpa_change_alias(struct cpa_data *cpa, struct cpa_data *alias);
 
 /**
  * change_page_attr_noflush() - change the protection of kernel mappings
@@ -98,7 +101,7 @@ int change_page_attr(struct cpa_data *cpa);
  * DOC: CPA architecture hooks
  *
  * The hooks run with cpa_lock held, except arch_cpa_alloc_pgtable(), which
- * may sleep, and arch_cpa_flush().
+ * may sleep, arch_cpa_process_alias() and arch_cpa_flush().
  */
 
 /**
@@ -122,7 +125,8 @@ void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot);
  * arch_cpa_flush() - flush the TLB for the pages of a request
  * @cpa: the request
  *
- * CPA_ST_FLUSH_ALL in @cpa->state means the request failed.
+ * CPA_ST_FLUSH_ALL in @cpa->state means an alias of the pages changed as
+ * well, or the request failed.
  */
 void arch_cpa_flush(struct cpa_data *cpa);
 
@@ -203,6 +207,24 @@ void arch_cpa_free_pgtable(struct cpa_leaf *leaf, void *table);
 static inline bool cpa_is_direct_map(unsigned long addr)
 {
 	return addr >= PAGE_OFFSET && addr < (unsigned long)high_memory;
+}
+#endif
+
+/**
+ * arch_cpa_process_alias() - change the aliases of the current pages
+ * @cpa: the request
+ *
+ * Change the aliases of the @cpa->curpages pages at @cpa->curpfn that the
+ * current step of the walk processed. Each alias is changed with
+ * cpa_change_alias() on a copy of @cpa with the address and the masks of
+ * the alias.
+ *
+ * Return: 0 on success, -errno on failure.
+ */
+#ifndef arch_cpa_process_alias
+static inline int arch_cpa_process_alias(struct cpa_data *cpa)
+{
+	return 0;
 }
 #endif
 
