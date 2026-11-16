@@ -130,6 +130,23 @@ void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot);
 void arch_cpa_flush(struct cpa_data *cpa);
 
 /**
+ * arch_cpa_new_prot() - compute the protection a request results in
+ * @cpa: the request
+ * @leaf: the mapping to change
+ *
+ * A large page is split when the result differs from cpa_req_prot().
+ *
+ * Return: the new protection of @leaf.
+ */
+#ifndef arch_cpa_new_prot
+static inline pgprot_t arch_cpa_new_prot(struct cpa_data *cpa,
+					 struct cpa_leaf *leaf)
+{
+	return cpa_req_prot(cpa, leaf);
+}
+#endif
+
+/**
  * arch_cpa_split_leaf() - split a large page
  * @cpa: the request
  * @leaf: the large page
