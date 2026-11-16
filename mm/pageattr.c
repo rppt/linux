@@ -28,6 +28,15 @@ void __init pageattr_init(void)
 
 unsigned long cpa_addr(struct cpa_data *cpa, unsigned long idx)
 {
+	if (cpa->flags & CPA_REQ_PAGES_ARRAY) {
+		struct page *page = cpa->pages[idx];
+
+		if (unlikely(PageHighMem(page)))
+			return 0;
+
+		return (unsigned long)page_address(page);
+	}
+
 	return cpa->addr + idx * PAGE_SIZE;
 }
 
@@ -333,6 +342,9 @@ int change_page_attr_noflush(struct cpa_data *cpa)
 		 * preservation check.
 		 */
 		cpa->curpages = rempages;
+		/* for array changes, we can't use large page */
+		if (cpa->flags & CPA_REQ_PAGES_ARRAY)
+			cpa->curpages = 1;
 
 		scoped_guard(spinlock, &cpa_lock)
 			ret = __change_page_attr(cpa);
@@ -405,6 +417,7 @@ static int cpa_change_alias(struct cpa_data *cpa,
 				      pgprot_val(alias->prot));
 	alias_cpa.mask_clr = __pgprot(pgprot_val(cpa->mask_clr) &
 				      pgprot_val(alias->prot));
+	alias_cpa.flags &= ~CPA_REQ_PAGES_ARRAY;
 	alias_cpa.state &= ~CPA_ST_FLUSHTLB;
 	alias_cpa.state |= CPA_ST_ALIAS;
 	alias_cpa.curpage = 0;
@@ -438,12 +451,18 @@ int change_page_attr(struct cpa_data *cpa)
 	int ret;
 
 	/* Ensure we are PAGE_SIZE aligned */
-	if (cpa->addr & ~PAGE_MASK) {
-		cpa->addr &= PAGE_MASK;
+	if (!(cpa->flags & CPA_REQ_PAGES_ARRAY)) {
 		/*
-		 * People should not be passing in unaligned addresses:
+		 * CPA_REQ_PAGES_ARRAY implies it is aligned.
+		 * No need to check in that case
 		 */
-		WARN_ON_ONCE(1);
+		if (cpa->addr & ~PAGE_MASK) {
+			cpa->addr &= PAGE_MASK;
+			/*
+			 * People should not be passing in unaligned addresses:
+			 */
+			WARN_ON_ONCE(1);
+		}
 	}
 
 	/* Must avoid aliasing mappings in the highmem code */

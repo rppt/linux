@@ -19,6 +19,7 @@
  * @curpfn: the pfn of the first page of the current step
  * @flags: CPA_REQ_* flags set by the caller
  * @state: CPA_ST_* flags set by the core
+ * @pages: the pages to change with CPA_REQ_PAGES_ARRAY, @addr is ignored then
  */
 struct cpa_data {
 	unsigned long	addr;
@@ -32,6 +33,7 @@ struct cpa_data {
 	unsigned long	curpfn;
 	unsigned int	flags;
 	unsigned int	state;
+	struct page	**pages;
 };
 
 /**
@@ -54,6 +56,7 @@ struct cpa_leaf {
 };
 
 /* cpa_data::flags */
+#define CPA_REQ_PAGES_ARRAY	0x01
 #define CPA_REQ_NO_CHECK_ALIAS	0x02 /* Do not search for aliases */
 #define CPA_REQ_COLLAPSE	0x04 /* try to collapse large pages */
 #define CPA_REQ_SPLIT		0x08 /* split large pages */
