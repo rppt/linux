@@ -1,0 +1,137 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+#ifndef _LINUX_PAGEATTR_H
+#define _LINUX_PAGEATTR_H
+
+#include <linux/mm.h>
+#include <linux/pgtable.h>
+
+/**
+ * struct cpa_data - a request to change the protection of kernel mappings
+ * @addr: the virtual address of the first page
+ * @mask_set: the protection bits to set, in the architecture's PTE format
+ * @mask_clr: the protection bits to clear, in the architecture's PTE format
+ * @numpages: the number of pages
+ * @curpage: the index of the first page of the current step of the walk
+ * @curpages: the number of pages of the current step
+ * @curpfn: the pfn of the first page of the current step
+ * @state: CPA_ST_* flags set by the core
+ */
+struct cpa_data {
+	unsigned long	addr;
+	pgprot_t	mask_set;
+	pgprot_t	mask_clr;
+	unsigned long	numpages;
+	unsigned long	curpage;
+	unsigned long	curpages;
+	unsigned long	curpfn;
+	unsigned int	state;
+};
+
+/**
+ * struct cpa_leaf - a mapping found by the lookup
+ * @kpte: the page table entry
+ * @level: the level of @kpte
+ * @addr: the first virtual address that @kpte maps
+ * @size: the size of the mapping
+ * @pfn: the first pfn that @kpte maps
+ * @prot: the protection of the mapping in the architecture's PTE format, as
+ *	decoded by arch_cpa_decode_leaf()
+ */
+struct cpa_leaf {
+	pte_t			*kpte;
+	enum pgtable_level	level;
+	unsigned long		addr;
+	unsigned long		size;
+	unsigned long		pfn;
+	pgprot_t		prot;
+};
+
+/* cpa_data::state */
+#define CPA_ST_FLUSHTLB		0x01
+#define CPA_ST_FLUSH_ALL	0x02
+
+#include <asm/pageattr.h>
+
+static inline pgprot_t cpa_req_prot(struct cpa_data *cpa, struct cpa_leaf *leaf)
+{
+	unsigned long prot = pgprot_val(leaf->prot);
+
+	prot &= ~pgprot_val(cpa->mask_clr);
+	prot |= pgprot_val(cpa->mask_set);
+
+	return __pgprot(prot);
+}
+
+/*
+ * The functions below are for the architecture implementation of
+ * set_memory_*() and set_direct_map_*(); everything else uses those.
+ */
+unsigned long cpa_addr(struct cpa_data *cpa, unsigned long idx);
+pte_t *cpa_lookup(struct cpa_data *cpa, unsigned long address,
+		  struct cpa_leaf *leaf);
+
+/**
+ * change_page_attr_noflush() - change the protection of kernel mappings
+ * @cpa: the request
+ *
+ * The caller flushes the TLB.
+ *
+ * Return: 0 on success, -errno on failure.
+ */
+int change_page_attr_noflush(struct cpa_data *cpa);
+
+/**
+ * change_page_attr() - change the protection of kernel mappings and flush the
+ *	TLB
+ * @cpa: the request
+ *
+ * Return: 0 on success, -errno on failure.
+ */
+int change_page_attr(struct cpa_data *cpa);
+
+/**
+ * DOC: CPA architecture hooks
+ *
+ * The hooks run with cpa_lock held, except arch_cpa_flush().
+ */
+
+/**
+ * arch_cpa_decode_leaf() - decode a page table entry
+ * @leaf: the mapping to decode
+ *
+ * Fill @leaf->pfn and @leaf->prot from the entry @leaf->kpte at @leaf->level.
+ */
+void arch_cpa_decode_leaf(struct cpa_leaf *leaf);
+
+/**
+ * arch_cpa_modify_leaf() - change the protection of a mapping
+ * @leaf: the mapping to change
+ * @prot: the new protection
+ *
+ * Store the entry of @leaf with @prot without flushing the TLB.
+ */
+void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot);
+
+/**
+ * arch_cpa_flush() - flush the TLB for the pages of a request
+ * @cpa: the request
+ *
+ * CPA_ST_FLUSH_ALL in @cpa->state means the request failed.
+ */
+void arch_cpa_flush(struct cpa_data *cpa);
+
+/**
+ * cpa_is_direct_map() - check if an address is in the direct map
+ * @addr: the virtual address
+ *
+ * Return: true if @addr is in the range of the direct map, which may have
+ * holes.
+ */
+#ifndef cpa_is_direct_map
+static inline bool cpa_is_direct_map(unsigned long addr)
+{
+	return addr >= PAGE_OFFSET && addr < (unsigned long)high_memory;
+}
+#endif
+
+#endif /* _LINUX_PAGEATTR_H */

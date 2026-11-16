@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright 2002 Andi Kleen, SuSE Labs.
+ * Thanks to Ben LaHaise for precious feedback.
+ */
+#include <linux/mm.h>
+#include <linux/pageattr.h>
+#include <linux/cleanup.h>
+#include <linux/highmem.h>
+#include <linux/vmalloc.h>
+
+/*
+ * Serialize cpa() using cpa_lock so that we don't allow any other cpu, with
+ * stale large tlb entries, to change the page attribute in parallel to some
+ * other cpu splitting a large page entry along with changing the attribute.
+ */
+static DEFINE_SPINLOCK(cpa_lock);
+
+unsigned long cpa_addr(struct cpa_data *cpa, unsigned long idx)
+{
+	return cpa->addr + idx * PAGE_SIZE;
+}
+
+static pte_t *cpa_lookup_in_pgd(pgd_t *pgdp, unsigned long address,
+				enum pgtable_level *level)
+{
+	p4d_t *p4dp, p4d;
+	pud_t *pudp, pud;
+	pmd_t *pmdp, pmd;
+
+	*level = PGTABLE_LEVEL_PGD;
+	if (pgd_none(*pgdp))
+		return NULL;
+
+	*level = PGTABLE_LEVEL_P4D;
+	p4dp = p4d_offset(pgdp, address);
+	p4d = p4dp_get(p4dp);
+	if (p4d_none(p4d))
+		return NULL;
+	if (p4d_leaf(p4d) || !p4d_present(p4d))
+		return (pte_t *)p4dp;
+
+	*level = PGTABLE_LEVEL_PUD;
+	pudp = pud_offset(p4dp, address);
+	pud = pudp_get(pudp);
+	if (pud_none(pud))
+		return NULL;
+	if (pud_leaf(pud) || !pud_present(pud))
+		return (pte_t *)pudp;
+
+	*level = PGTABLE_LEVEL_PMD;
+	pmdp = pmd_offset(pudp, address);
+	pmd = pmdp_get(pmdp);
+	if (pmd_none(pmd))
+		return NULL;
+	if (pmd_leaf(pmd) || !pmd_present(pmd))
+		return (pte_t *)pmdp;
+
+	*level = PGTABLE_LEVEL_PTE;
+	return pte_offset_kernel(pmdp, address);
+}
+
+pte_t *cpa_lookup(struct cpa_data *cpa, unsigned long address,
+		  struct cpa_leaf *leaf)
+{
+	pgd_t *pgd = pgd_offset_k(address);
+
+	leaf->kpte = cpa_lookup_in_pgd(pgd, address, &leaf->level);
+	if (!leaf->kpte || (leaf->level == PGTABLE_LEVEL_PTE &&
+			    pte_none(ptep_get(leaf->kpte))))
+		return NULL;
+
+	leaf->size = pgtable_level_size(leaf->level);
+	leaf->addr = address & pgtable_level_mask(leaf->level);
+	arch_cpa_decode_leaf(leaf);
+
+	return leaf->kpte;
+}
+
+static int should_split_large_page(struct cpa_data *cpa,
+				   struct cpa_leaf *leaf)
+{
+	unsigned long address = cpa_addr(cpa, cpa->curpage);
+	enum pgtable_level level = leaf->level;
+	pgprot_t req_prot;
+	unsigned long lpaddr = leaf->addr;
+	unsigned long old_pfn = leaf->pfn;
+	unsigned long psize = leaf->size;
+	pgprot_t old_prot = leaf->prot;
+	unsigned long numpages, pfn;
+
+	if (level != PGTABLE_LEVEL_PMD && level != PGTABLE_LEVEL_PUD)
+		return -EINVAL;
+
+	/*
+	 * Calculate the number of pages, which fit into this large
+	 * page starting at address:
+	 */
+	numpages = (lpaddr + psize - address) >> PAGE_SHIFT;
+	if (numpages < cpa->curpages)
+		cpa->curpages = numpages;
+
+	req_prot = cpa_req_prot(cpa, leaf);
+
+	/*
+	 * old_pfn points to the large page base pfn. So we need to add the
+	 * offset of the virtual address:
+	 */
+	pfn = old_pfn + ((address & (psize - 1)) >> PAGE_SHIFT);
+	cpa->curpfn = pfn;
+
+	numpages = psize >> PAGE_SHIFT;
+
+	/*
+	 * Optimization: If the requested pgprot is the same as the current
+	 * pgprot, then the large page can be preserved and no updates are
+	 * required independent of alignment and length of the requested
+	 * range.
+	 */
+	if (pgprot_val(req_prot) == pgprot_val(old_prot))
+		return 0;
+
+	/*
+	 * If the requested range does not cover the full page, split it up
+	 */
+	if (address != lpaddr || cpa->curpages != numpages)
+		return 1;
+
+	/* All checks passed. Update the large page mapping. */
+	arch_cpa_modify_leaf(leaf, req_prot);
+	cpa->state |= CPA_ST_FLUSHTLB;
+	return 0;
+}
+
+static int cpa_process_fault(struct cpa_data *cpa)
+{
+	unsigned long vaddr = cpa_addr(cpa, cpa->curpage);
+
+	/*
+	 * Ignore the NULL PTE for kernel identity mapping, as it is expected
+	 * to have holes.
+	 * Also set curpages to '1' indicating that we processed cpa req for
+	 * one virtual address page and its pfn. TBD: curpages can be set based
+	 * on the initial value and the level returned by cpa_lookup().
+	 */
+	if (cpa_is_direct_map(vaddr)) {
+		cpa->curpages = 1;
+		cpa->curpfn = __pa(vaddr) >> PAGE_SHIFT;
+		return 0;
+	}
+
+	WARN(1, "CPA: called for zero pte. "
+		"vaddr = %lx cpa->addr = %lx\n", vaddr, cpa->addr);
+
+	return -EFAULT;
+}
+
+static int __change_page_attr(struct cpa_data *cpa)
+{
+	unsigned long address;
+	struct cpa_leaf leaf;
+	int do_split;
+
+	address = cpa_addr(cpa, cpa->curpage);
+	if (!cpa_lookup(cpa, address, &leaf))
+		return cpa_process_fault(cpa);
+
+	if (leaf.level == PGTABLE_LEVEL_PTE) {
+		pgprot_t old_prot = leaf.prot;
+		unsigned long pfn = leaf.pfn;
+		pgprot_t new_prot;
+
+		new_prot = cpa_req_prot(cpa, &leaf);
+		cpa->curpfn = pfn;
+		/*
+		 * Do we really change anything ?
+		 */
+		if (pgprot_val(new_prot) != pgprot_val(old_prot)) {
+			arch_cpa_modify_leaf(&leaf, new_prot);
+			cpa->state |= CPA_ST_FLUSHTLB;
+		}
+		cpa->curpages = 1;
+		return 0;
+	}
+
+	/*
+	 * Check, whether we can keep the large page intact
+	 * and just change the pte:
+	 */
+	do_split = should_split_large_page(cpa, &leaf);
+	/*
+	 * When the range fits into the existing large page,
+	 * return. cpa->curpages and cpa->state have been updated in
+	 * should_split_large_page():
+	 */
+	if (do_split <= 0)
+		return do_split;
+
+	/*
+	 * The large page would have to be split:
+	 */
+	WARN_ON_ONCE(1);
+	return -EINVAL;
+}
+
+int change_page_attr_noflush(struct cpa_data *cpa)
+{
+	unsigned long rempages = cpa->numpages;
+	int ret = 0;
+
+	/*
+	 * No changes, easy!
+	 */
+	if (!(pgprot_val(cpa->mask_set) | pgprot_val(cpa->mask_clr)))
+		return ret;
+
+	while (rempages) {
+		/*
+		 * Store the remaining nr of pages for the large page
+		 * preservation check.
+		 */
+		cpa->curpages = rempages;
+
+		scoped_guard(spinlock, &cpa_lock)
+			ret = __change_page_attr(cpa);
+		if (ret)
+			goto out;
+
+		/*
+		 * Adjust the number of pages with the result of the
+		 * CPA operation. Either a large page has been
+		 * preserved or a single page update happened.
+		 */
+		if (WARN_ON_ONCE(cpa->curpages > rempages || !cpa->curpages)) {
+			ret = -EINVAL;
+			goto out;
+		}
+		rempages -= cpa->curpages;
+		cpa->curpage += cpa->curpages;
+	}
+
+out:
+	return ret;
+}
+
+int change_page_attr(struct cpa_data *cpa)
+{
+	int ret;
+
+	/* Ensure we are PAGE_SIZE aligned */
+	if (cpa->addr & ~PAGE_MASK) {
+		cpa->addr &= PAGE_MASK;
+		/*
+		 * People should not be passing in unaligned addresses:
+		 */
+		WARN_ON_ONCE(1);
+	}
+
+	/* Must avoid aliasing mappings in the highmem code */
+	kmap_flush_unused();
+
+	vm_unmap_aliases();
+
+	cpa->state = 0;
+	ret = change_page_attr_noflush(cpa);
+
+	/*
+	 * Check whether we really changed something:
+	 */
+	if (!(cpa->state & CPA_ST_FLUSHTLB))
+		return ret;
+
+	/*
+	 * On error; flush everything to be sure.
+	 */
+	if (ret)
+		cpa->state |= CPA_ST_FLUSH_ALL;
+
+	arch_cpa_flush(cpa);
+
+	return ret;
+}
+
