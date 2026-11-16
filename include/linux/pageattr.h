@@ -55,12 +55,14 @@ struct cpa_leaf {
 
 /* cpa_data::flags */
 #define CPA_REQ_NO_CHECK_ALIAS	0x02 /* Do not search for aliases */
+#define CPA_REQ_COLLAPSE	0x04 /* try to collapse large pages */
 #define CPA_REQ_SPLIT		0x08 /* split large pages */
 
 /* cpa_data::state */
 #define CPA_ST_FLUSHTLB		0x01
 #define CPA_ST_FLUSH_ALL	0x02
 #define CPA_ST_ALIAS		0x04
+#define CPA_ST_INIT_MM_LOCKED	0x08
 
 #include <asm/pageattr.h>
 
@@ -95,7 +97,8 @@ int cpa_process_fault(struct cpa_data *cpa);
  * change_page_attr_noflush() - change the protection of kernel mappings
  * @cpa: the request
  *
- * The caller flushes the TLB.
+ * The caller flushes the TLB and excludes a concurrent collapse of large
+ * pages.
  *
  * Return: 0 on success, -errno on failure.
  */
@@ -105,6 +108,9 @@ int change_page_attr_noflush(struct cpa_data *cpa);
  * change_page_attr() - change the protection of kernel mappings and flush the
  *	TLB
  * @cpa: the request
+ *
+ * Changes the page tables under the init_mm read lock and, with
+ * CPA_REQ_COLLAPSE, collapses large pages after the flush.
  *
  * Return: 0 on success, -errno on failure.
  */
@@ -243,6 +249,19 @@ static inline bool cpa_pfn_in_direct_map(unsigned long pfn)
 }
 #endif
 
+/**
+ * arch_cpa_collapse() - collapse the large pages of a request
+ * @cpa: the request
+ *
+ * Called with init_mm write locked and cpa_lock held after a successful
+ * CPA_REQ_COLLAPSE request was flushed.
+ */
+#ifndef arch_cpa_collapse
+static inline void arch_cpa_collapse(struct cpa_data *cpa)
+{
+}
+#endif
+
 /* Operations of the generic set_memory_*() and set_direct_map_*_noflush() */
 enum cpa_op {
 	CPA_OP_RO,
@@ -259,10 +278,12 @@ enum cpa_op {
  * struct cpa_op_prot - the request of a set_memory() operation
  * @set: the protection bits to set, in the architecture's PTE format
  * @clr: the protection bits to clear, in the architecture's PTE format
+ * @req: CPA_REQ_* flags of the request
  */
 struct cpa_op_prot {
 	pgprot_t	set;
 	pgprot_t	clr;
+	unsigned int	req;
 };
 
 static inline void cpa_init_op(struct cpa_data *cpa,
@@ -270,6 +291,7 @@ static inline void cpa_init_op(struct cpa_data *cpa,
 {
 	cpa->mask_set = prot->set;
 	cpa->mask_clr = prot->clr;
+	cpa->flags |= prot->req;
 }
 
 /**
