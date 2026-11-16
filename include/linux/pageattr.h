@@ -49,11 +49,13 @@ struct cpa_leaf {
 };
 
 /* cpa_data::flags */
+#define CPA_REQ_NO_CHECK_ALIAS	0x02 /* Do not search for aliases */
 #define CPA_REQ_SPLIT		0x08 /* split large pages */
 
 /* cpa_data::state */
 #define CPA_ST_FLUSHTLB		0x01
 #define CPA_ST_FLUSH_ALL	0x02
+#define CPA_ST_ALIAS		0x04
 
 #include <asm/pageattr.h>
 
@@ -122,7 +124,8 @@ void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot);
  * arch_cpa_flush() - flush the TLB for the pages of a request
  * @cpa: the request
  *
- * CPA_ST_FLUSH_ALL in @cpa->state means the request failed.
+ * CPA_ST_FLUSH_ALL in @cpa->state means an alias of the pages changed as
+ * well, or the request failed.
  */
 void arch_cpa_flush(struct cpa_data *cpa);
 
@@ -181,6 +184,21 @@ static inline bool cpa_is_direct_map(unsigned long addr)
 }
 #endif
 
+/**
+ * cpa_pfn_in_direct_map() - check if a pfn has an alias in the direct map
+ * @pfn: the pfn
+ *
+ * Memory that is not RAM, like ioremap(), has no alias in the direct map.
+ *
+ * Return: true if the direct map maps @pfn.
+ */
+#ifndef cpa_pfn_in_direct_map
+static inline bool cpa_pfn_in_direct_map(unsigned long pfn)
+{
+	return pfn_valid(pfn) && !PageHighMem(pfn_to_page(pfn));
+}
+#endif
+
 /* Operations of the generic set_memory_*() and set_direct_map_*_noflush() */
 enum cpa_op {
 	CPA_OP_RO,
@@ -211,13 +229,44 @@ static inline void cpa_init_op(struct cpa_data *cpa,
 }
 
 /**
+ * struct cpa_alias - another mapping of the memory a request changes
+ * @pfn_start: the first pfn the alias maps
+ * @pfn_end: the pfn after the last one
+ * @vaddr: the virtual address that maps @pfn_start
+ * @prot: the protection bits whose changes follow to the alias
+ * @flags: CPA_ALIAS_* flags
+ *
+ * With CPA_ALIAS_DIRECT_MAP, @pfn_start, @pfn_end and @vaddr are not used:
+ * the alias is the direct map and covers the pfns cpa_pfn_in_direct_map()
+ * accepts.
+ *
+ * A request for an address outside of the alias changes the alias of each
+ * page it changes with the bits of @prot in its masks.
+ */
+struct cpa_alias {
+	unsigned long	pfn_start;
+	unsigned long	pfn_end;
+	unsigned long	vaddr;
+	pgprot_t	prot;
+	unsigned int	flags;
+};
+
+/* cpa_alias::flags */
+#define CPA_ALIAS_DIRECT_MAP	0x01 /* the alias is the direct map */
+#define CPA_ALIAS_IGNORE_ERRORS	0x04 /* the alias range is imprecise */
+
+/**
  * struct pageattr_info - the kernel mappings as the CPA core sees them
  * @ops: the request of each set_memory() and set_direct_map() operation. An
  *	empty entry makes the operation succeed without changing anything.
+ * @aliases: the other mappings a change follows to
+ * @nr_aliases: the number of entries in @aliases
  * @split_levels: BIT() of the levels arch_cpa_split_leaf() can split
  */
 struct pageattr_info {
 	struct cpa_op_prot	ops[CPA_OP_NR];
+	const struct cpa_alias	*aliases;
+	unsigned int		nr_aliases;
 	unsigned int		split_levels;
 };
 

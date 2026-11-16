@@ -207,6 +207,14 @@ static int cpa_process_fault(struct cpa_data *cpa)
 	unsigned long vaddr = cpa_addr(cpa, cpa->curpage);
 
 	/*
+	 * Ignore all non primary paths.
+	 */
+	if (cpa->state & CPA_ST_ALIAS) {
+		cpa->curpages = 1;
+		return 0;
+	}
+
+	/*
 	 * Ignore the NULL PTE for kernel identity mapping, as it is expected
 	 * to have holes.
 	 * Also set curpages to '1' indicating that we processed cpa req for
@@ -280,6 +288,8 @@ repeat:
 	return ret;
 }
 
+static int cpa_process_aliases(struct cpa_data *cpa);
+
 int change_page_attr_noflush(struct cpa_data *cpa)
 {
 	unsigned long rempages = cpa->numpages;
@@ -307,6 +317,13 @@ int change_page_attr_noflush(struct cpa_data *cpa)
 		if (ret)
 			goto out;
 
+		if (!(cpa->state & CPA_ST_ALIAS) &&
+		    !(cpa->flags & CPA_REQ_NO_CHECK_ALIAS)) {
+			ret = cpa_process_aliases(cpa);
+			if (ret)
+				goto out;
+		}
+
 		/*
 		 * Adjust the number of pages with the result of the
 		 * CPA operation. Either a large page has been
@@ -322,6 +339,76 @@ int change_page_attr_noflush(struct cpa_data *cpa)
 
 out:
 	return ret;
+}
+
+/*
+ * Change the alias of the cpa->curpages pages at cpa->curpfn that the current
+ * step of the walk processed.
+ */
+static int cpa_change_alias(struct cpa_data *cpa,
+			    const struct cpa_alias *alias)
+{
+	unsigned long vaddr = cpa_addr(cpa, cpa->curpage);
+	unsigned long pfn = cpa->curpfn;
+	struct cpa_data alias_cpa;
+	unsigned long size;
+	int ret;
+
+	alias_cpa = *cpa;
+
+	if (alias->flags & CPA_ALIAS_DIRECT_MAP) {
+		/*
+		 * No need to redo, when the primary call touched the direct
+		 * mapping already:
+		 */
+		if (cpa_is_direct_map(vaddr) || !cpa_pfn_in_direct_map(pfn))
+			return 0;
+
+		alias_cpa.addr = (unsigned long)__va(PFN_PHYS(pfn));
+	} else {
+		if (pfn < alias->pfn_start || pfn >= alias->pfn_end)
+			return 0;
+
+		/* The request is for the alias itself */
+		size = (alias->pfn_end - alias->pfn_start) << PAGE_SHIFT;
+		if (vaddr - alias->vaddr < size)
+			return 0;
+
+		alias_cpa.addr = alias->vaddr +
+				 ((pfn - alias->pfn_start) << PAGE_SHIFT);
+	}
+
+	alias_cpa.numpages = cpa->curpages;
+	alias_cpa.mask_set = __pgprot(pgprot_val(cpa->mask_set) &
+				      pgprot_val(alias->prot));
+	alias_cpa.mask_clr = __pgprot(pgprot_val(cpa->mask_clr) &
+				      pgprot_val(alias->prot));
+	alias_cpa.state &= ~CPA_ST_FLUSHTLB;
+	alias_cpa.state |= CPA_ST_ALIAS;
+	alias_cpa.curpage = 0;
+
+	ret = change_page_attr_noflush(&alias_cpa);
+	if (alias_cpa.state & CPA_ST_FLUSHTLB)
+		cpa->state |= CPA_ST_FLUSHTLB | CPA_ST_FLUSH_ALL;
+
+	return ret;
+}
+
+static int cpa_process_aliases(struct cpa_data *cpa)
+{
+	const struct cpa_alias *alias;
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < cpa_info->nr_aliases; i++) {
+		alias = &cpa_info->aliases[i];
+
+		ret = cpa_change_alias(cpa, alias);
+		if (ret && !(alias->flags & CPA_ALIAS_IGNORE_ERRORS))
+			return ret;
+	}
+
+	return 0;
 }
 
 int change_page_attr(struct cpa_data *cpa)
@@ -428,6 +515,7 @@ static int set_direct_map(struct page *page, unsigned int nr, enum cpa_op op)
 	struct cpa_data cpa = {
 		.addr = (unsigned long)page_address(page),
 		.numpages = nr,
+		.flags = CPA_REQ_NO_CHECK_ALIAS,
 	};
 	int ret;
 
@@ -435,6 +523,12 @@ static int set_direct_map(struct page *page, unsigned int nr, enum cpa_op op)
 	if (ret)
 		return ret;
 
+	/*
+	 * No alias checking needed for setting present flag. otherwise,
+	 * we may need to break large pages for 64-bit kernel text
+	 * mappings (this adds to complexity if we want to do this from
+	 * atomic context especially). Let's keep it simple!
+	 */
 	return change_page_attr_noflush(&cpa);
 }
 
