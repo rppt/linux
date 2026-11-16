@@ -5,6 +5,8 @@
  */
 #include <linux/mm.h>
 #include <linux/pageattr.h>
+#include <linux/debugfs.h>
+#include <linux/seq_file.h>
 #include <linux/cleanup.h>
 #include <linux/pgalloc.h>
 #include <linux/highmem.h>
@@ -25,6 +27,94 @@ void __init pageattr_init(void)
 	if (!cpa_info)
 		cpa_info = pageattr_arch_setup();
 }
+
+#ifdef CONFIG_CPA_STATISTICS
+
+static unsigned long cpa_checked[PGTABLE_LEVEL_NUM];
+static unsigned long cpa_sameprot[PGTABLE_LEVEL_NUM];
+static unsigned long cpa_preserved[PGTABLE_LEVEL_NUM];
+
+static inline void cpa_inc_pxd_checked(int level)
+{
+	cpa_checked[level]++;
+}
+
+static inline void cpa_inc_pte_install(void)
+{
+	data_race(cpa_checked[PGTABLE_LEVEL_PTE]++);
+}
+
+static inline void cpa_inc_pxd_sameprot(int level)
+{
+	cpa_sameprot[level]++;
+}
+
+static inline void cpa_inc_pxd_preserved(int level)
+{
+	cpa_preserved[level]++;
+}
+
+static const char *cpa_size_str(enum pgtable_level level, char *buf, size_t len)
+{
+	unsigned long size = pgtable_level_size(level);
+
+	if (size >= SZ_1G)
+		snprintf(buf, len, "%luG", size >> 30);
+	else if (size >= SZ_1M)
+		snprintf(buf, len, "%luM", size >> 20);
+	else
+		snprintf(buf, len, "%luk", size >> 10);
+
+	return buf;
+}
+
+static void cpastats_show_level(struct seq_file *m, enum pgtable_level level)
+{
+	char sz[16];
+
+	cpa_size_str(level, sz, sizeof(sz));
+	seq_printf(m, "%s pages checked:     %16lu\n", sz, cpa_checked[level]);
+	seq_printf(m, "%s pages sameprot:    %16lu\n", sz, cpa_sameprot[level]);
+	seq_printf(m, "%s pages preserved:   %16lu\n", sz,
+		   cpa_preserved[level]);
+}
+
+static int cpastats_show(struct seq_file *m, void *p)
+{
+	char sz[16];
+
+	cpastats_show_level(m, PGTABLE_LEVEL_PUD);
+	cpastats_show_level(m, PGTABLE_LEVEL_PMD);
+	seq_printf(m, "%s pages set-checked: %16lu\n",
+		   cpa_size_str(PGTABLE_LEVEL_PTE, sz, sizeof(sz)),
+		   cpa_checked[PGTABLE_LEVEL_PTE]);
+	return 0;
+}
+
+static int cpastats_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, cpastats_show, NULL);
+}
+
+static const struct file_operations cpastats_fops = {
+	.open		= cpastats_open,
+	.read		= seq_read,
+	.llseek		= seq_lseek,
+	.release	= single_release,
+};
+
+static int __init cpa_stats_init(void)
+{
+	debugfs_create_file("cpa_stats", 0400, NULL, NULL, &cpastats_fops);
+	return 0;
+}
+late_initcall(cpa_stats_init);
+#else
+static inline void cpa_inc_pxd_checked(int level) { }
+static inline void cpa_inc_pte_install(void) { }
+static inline void cpa_inc_pxd_sameprot(int level) { }
+static inline void cpa_inc_pxd_preserved(int level) { }
+#endif
 
 unsigned long cpa_addr(struct cpa_data *cpa, unsigned long idx)
 {
@@ -129,6 +219,8 @@ static int __should_split_large_page(struct cpa_data *cpa,
 	if (level != PGTABLE_LEVEL_PMD && level != PGTABLE_LEVEL_PUD)
 		return -EINVAL;
 
+	cpa_inc_pxd_checked(level);
+
 	/*
 	 * Calculate the number of pages, which fit into this large
 	 * page starting at address:
@@ -154,8 +246,10 @@ static int __should_split_large_page(struct cpa_data *cpa,
 	 * required independent of alignment and length of the requested
 	 * range.
 	 */
-	if (pgprot_val(req_prot) == pgprot_val(old_prot))
+	if (pgprot_val(req_prot) == pgprot_val(old_prot)) {
+		cpa_inc_pxd_sameprot(level);
 		return 0;
+	}
 
 	/*
 	 * If the requested range does not cover the full page, split it up
@@ -184,6 +278,7 @@ static int __should_split_large_page(struct cpa_data *cpa,
 	/* All checks passed. Update the large page mapping. */
 	arch_cpa_modify_leaf(leaf, new_prot);
 	cpa->state |= CPA_ST_FLUSHTLB;
+	cpa_inc_pxd_preserved(level);
 	return 0;
 }
 
@@ -279,6 +374,8 @@ repeat:
 		pgprot_t old_prot = leaf.prot;
 		unsigned long pfn = leaf.pfn;
 		pgprot_t new_prot;
+
+		cpa_inc_pte_install();
 
 		new_prot = arch_cpa_new_prot(cpa, &leaf);
 		cpa->curpfn = pfn;
