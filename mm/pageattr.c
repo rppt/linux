@@ -187,7 +187,11 @@ static int split_large_page(struct cpa_data *cpa, struct cpa_leaf *leaf)
 	int ret;
 
 	spin_unlock(&cpa_lock);
+	if (cpa->state & CPA_ST_INIT_MM_LOCKED)
+		mmap_read_unlock(&init_mm);
 	table = arch_cpa_alloc_pgtable(cpa, leaf);
+	if (cpa->state & CPA_ST_INIT_MM_LOCKED)
+		mmap_read_lock(&init_mm);
 	spin_lock(&cpa_lock);
 	if (!table) {
 		/* A split this early in boot cannot work. */
@@ -379,8 +383,11 @@ int change_page_attr(struct cpa_data *cpa)
 
 	vm_unmap_aliases();
 
-	cpa->state = 0;
-	ret = change_page_attr_noflush(cpa);
+	/* Avoid race with concurrent CPA collapse. */
+	cpa->state = CPA_ST_INIT_MM_LOCKED;
+	scoped_guard(mmap_read_lock, &init_mm)
+		ret = change_page_attr_noflush(cpa);
+	cpa->state &= ~CPA_ST_INIT_MM_LOCKED;
 
 	/*
 	 * Check whether we really changed something:
@@ -395,6 +402,23 @@ int change_page_attr(struct cpa_data *cpa)
 		cpa->state |= CPA_ST_FLUSH_ALL;
 
 	arch_cpa_flush(cpa);
+
+	if (ret)
+		return ret;
+
+	if (!(cpa->flags & CPA_REQ_COLLAPSE))
+		return 0;
+
+	/*
+	 * Take the mmap write lock on init_mm to:
+	 * - Avoid a use-after-free if raced by ptdump (which takes its own
+	 *   write lock on init_mm).
+	 * - Serialise concurrent CPA walkers.
+	 */
+	scoped_guard(mmap_write_lock, &init_mm) {
+		guard(spinlock)(&cpa_lock);
+		arch_cpa_collapse(cpa);
+	}
 
 	return ret;
 }
