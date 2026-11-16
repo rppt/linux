@@ -385,13 +385,18 @@ struct cpa_alias {
  * @aliases: the other mappings a change follows to
  * @nr_aliases: the number of entries in @aliases
  * @split_levels: BIT() of the levels arch_cpa_split_leaf() can split
+ * @flags: CPA_INFO_* flags
  */
 struct pageattr_info {
 	struct cpa_op_prot	ops[CPA_OP_NR];
 	const struct cpa_alias	*aliases;
 	unsigned int		nr_aliases;
 	unsigned int		split_levels;
+	unsigned int		flags;
 };
+
+/* pageattr_info::flags */
+#define CPA_INFO_LAZY_MMU	0x01 /* run operations in lazy MMU mode */
 
 /**
  * pageattr_arch_setup() - describe the kernel mappings to the CPA core

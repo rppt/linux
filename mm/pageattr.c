@@ -717,6 +717,18 @@ static int cpa_prepare_op(struct cpa_data *cpa, enum cpa_op op)
 	return arch_cpa_init_op(cpa, &cpa_info->ops[op]);
 }
 
+static void cpa_lazy_mmu_enable(void)
+{
+	if (cpa_info->flags & CPA_INFO_LAZY_MMU)
+		lazy_mmu_mode_enable();
+}
+
+static void cpa_lazy_mmu_disable(void)
+{
+	if (cpa_info->flags & CPA_INFO_LAZY_MMU)
+		lazy_mmu_mode_disable();
+}
+
 static int set_memory_op(unsigned long addr, int numpages, enum cpa_op op)
 {
 	struct cpa_data cpa = {
@@ -732,7 +744,11 @@ static int set_memory_op(unsigned long addr, int numpages, enum cpa_op op)
 	if (!pgprot_val(cpa.mask_set) && !pgprot_val(cpa.mask_clr))
 		return 0;
 
-	return change_page_attr(&cpa);
+	cpa_lazy_mmu_enable();
+	ret = change_page_attr(&cpa);
+	cpa_lazy_mmu_disable();
+
+	return ret;
 }
 
 int set_memory_x(unsigned long addr, int numpages)
@@ -780,7 +796,11 @@ static int set_direct_map(struct page *page, unsigned int nr, enum cpa_op op)
 	 * mappings (this adds to complexity if we want to do this from
 	 * atomic context especially). Let's keep it simple!
 	 */
-	return change_page_attr_noflush(&cpa);
+	cpa_lazy_mmu_enable();
+	ret = change_page_attr_noflush(&cpa);
+	cpa_lazy_mmu_disable();
+
+	return ret;
 }
 
 int set_direct_map_invalid_noflush(struct page *page, unsigned int nr)
