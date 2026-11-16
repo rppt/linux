@@ -71,6 +71,8 @@ struct cpa_leaf {
 #define CPA_ST_ALIAS		0x04
 #define CPA_ST_INIT_MM_LOCKED	0x08
 
+struct cpa_op_prot;
+
 #include <asm/pageattr.h>
 
 static inline pgprot_t cpa_req_prot(struct cpa_data *cpa, struct cpa_leaf *leaf)
@@ -132,8 +134,8 @@ void cpa_report_meminfo(struct seq_file *m, unsigned long levels);
 /**
  * DOC: CPA architecture hooks
  *
- * The hooks run with cpa_lock held, except arch_cpa_alloc_pgtable(), which
- * may sleep, and arch_cpa_flush().
+ * The hooks run with cpa_lock held, except arch_cpa_init_op(),
+ * arch_cpa_alloc_pgtable(), which may sleep, and arch_cpa_flush().
  */
 
 /**
@@ -316,6 +318,27 @@ static inline void cpa_init_op(struct cpa_data *cpa,
 	cpa->mask_clr = prot->clr;
 	cpa->flags |= prot->req;
 }
+
+/**
+ * arch_cpa_init_op() - fill a set_memory() or set_direct_map() request
+ * @cpa: the request with the address and the number of pages
+ * @prot: the entry of the operation in pageattr_info::ops
+ *
+ * An architecture that does not change some addresses checks them here and
+ * then fills @cpa with cpa_init_op(). A request it leaves empty succeeds
+ * without changing anything.
+ *
+ * Return: 0 on success, -errno to refuse the request.
+ */
+#ifndef arch_cpa_init_op
+static inline int arch_cpa_init_op(struct cpa_data *cpa,
+				   const struct cpa_op_prot *prot)
+{
+	cpa_init_op(cpa, prot);
+
+	return 0;
+}
+#endif
 
 /**
  * struct cpa_alias - another mapping of the memory a request changes

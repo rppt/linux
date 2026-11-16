@@ -704,9 +704,7 @@ static int cpa_prepare_op(struct cpa_data *cpa, enum cpa_op op)
 	if (!cpa->numpages)
 		return 0;
 
-	cpa_init_op(cpa, &cpa_info->ops[op]);
-
-	return 0;
+	return arch_cpa_init_op(cpa, &cpa_info->ops[op]);
 }
 
 static int set_memory_op(unsigned long addr, int numpages, enum cpa_op op)
