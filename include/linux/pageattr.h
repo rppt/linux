@@ -8,9 +8,12 @@
 /**
  * struct cpa_data - a request to change the protection of kernel mappings
  * @addr: the virtual address of the first page
+ * @pgd: the page tables to change, NULL for init_mm
  * @mask_set: the protection bits to set, in the architecture's PTE format
  * @mask_clr: the protection bits to clear, in the architecture's PTE format
  * @numpages: the number of pages
+ * @pfn: the pfn to populate a hole with, when the architecture populates
+ *	holes
  * @curpage: the index of the first page of the current step of the walk
  * @curpages: the number of pages of the current step
  * @curpfn: the pfn of the first page of the current step
@@ -19,9 +22,11 @@
  */
 struct cpa_data {
 	unsigned long	addr;
+	pgd_t		*pgd;
 	pgprot_t	mask_set;
 	pgprot_t	mask_clr;
 	unsigned long	numpages;
+	unsigned long	pfn;
 	unsigned long	curpage;
 	unsigned long	curpages;
 	unsigned long	curpfn;
@@ -69,6 +74,14 @@ static inline pgprot_t cpa_req_prot(struct cpa_data *cpa, struct cpa_leaf *leaf)
 	return __pgprot(prot);
 }
 
+static inline pgd_t *cpa_pgd(struct cpa_data *cpa, unsigned long address)
+{
+	if (!cpa->pgd)
+		return pgd_offset_k(address);
+
+	return cpa->pgd + pgd_index(address);
+}
+
 /*
  * The functions below are for the architecture implementation of
  * set_memory_*() and set_direct_map_*(); everything else uses those.
@@ -76,6 +89,7 @@ static inline pgprot_t cpa_req_prot(struct cpa_data *cpa, struct cpa_leaf *leaf)
 unsigned long cpa_addr(struct cpa_data *cpa, unsigned long idx);
 pte_t *cpa_lookup(struct cpa_data *cpa, unsigned long address,
 		  struct cpa_leaf *leaf);
+int cpa_process_fault(struct cpa_data *cpa);
 
 /**
  * change_page_attr_noflush() - change the protection of kernel mappings
@@ -198,6 +212,19 @@ void arch_cpa_free_pgtable(struct cpa_leaf *leaf, void *table);
 static inline bool cpa_is_direct_map(unsigned long addr)
 {
 	return addr >= PAGE_OFFSET && addr < (unsigned long)high_memory;
+}
+#endif
+
+/**
+ * arch_cpa_process_fault() - handle a page without a mapping
+ * @cpa: the request, its current page has no mapping
+ *
+ * Return: 0 to continue the walk, -errno to fail the request.
+ */
+#ifndef arch_cpa_process_fault
+static inline int arch_cpa_process_fault(struct cpa_data *cpa)
+{
+	return cpa_process_fault(cpa);
 }
 #endif
 
