@@ -615,7 +615,13 @@ static int cpa_change_alias(struct cpa_data *cpa,
 	alias_cpa.curpage = 0;
 
 	ret = change_page_attr_noflush(&alias_cpa);
-	if (alias_cpa.state & CPA_ST_FLUSHTLB)
+	if (!(alias_cpa.state & CPA_ST_FLUSHTLB))
+		return ret;
+
+	/* The flush of the request does not cover the alias */
+	if (alias->flags & CPA_ALIAS_FLUSH)
+		cpa_flush_tlb_kernel_range(&alias_cpa);
+	else
 		cpa->state |= CPA_ST_FLUSHTLB | CPA_ST_FLUSH_ALL;
 
 	return ret;
