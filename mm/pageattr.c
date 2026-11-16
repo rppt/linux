@@ -8,6 +8,7 @@
 #include <linux/cleanup.h>
 #include <linux/highmem.h>
 #include <linux/vmalloc.h>
+#include <linux/set_memory.h>
 
 /*
  * Serialize cpa() using cpa_lock so that we don't allow any other cpu, with
@@ -15,6 +16,14 @@
  * other cpu splitting a large page entry along with changing the attribute.
  */
 static DEFINE_SPINLOCK(cpa_lock);
+
+static const struct pageattr_info *cpa_info __ro_after_init;
+
+void __init pageattr_init(void)
+{
+	if (!cpa_info)
+		cpa_info = pageattr_arch_setup();
+}
 
 unsigned long cpa_addr(struct cpa_data *cpa, unsigned long idx)
 {
@@ -281,3 +290,89 @@ int change_page_attr(struct cpa_data *cpa)
 	return ret;
 }
 
+/*
+ * Fill a set_memory() or set_direct_map() request from its operation. An
+ * empty request succeeds without changing anything.
+ */
+static int cpa_prepare_op(struct cpa_data *cpa, enum cpa_op op)
+{
+	if (WARN_ON_ONCE(!cpa_info))
+		return -EINVAL;
+
+	if (!cpa->numpages)
+		return 0;
+
+	cpa_init_op(cpa, &cpa_info->ops[op]);
+
+	return 0;
+}
+
+static int set_memory_op(unsigned long addr, int numpages, enum cpa_op op)
+{
+	struct cpa_data cpa = {
+		.addr = addr,
+		.numpages = numpages,
+	};
+	int ret;
+
+	ret = cpa_prepare_op(&cpa, op);
+	if (ret)
+		return ret;
+
+	if (!pgprot_val(cpa.mask_set) && !pgprot_val(cpa.mask_clr))
+		return 0;
+
+	return change_page_attr(&cpa);
+}
+
+int set_memory_x(unsigned long addr, int numpages)
+{
+	return set_memory_op(addr, numpages, CPA_OP_X);
+}
+
+int set_memory_nx(unsigned long addr, int numpages)
+{
+	return set_memory_op(addr, numpages, CPA_OP_NX);
+}
+
+int set_memory_ro(unsigned long addr, int numpages)
+{
+	return set_memory_op(addr, numpages, CPA_OP_RO);
+}
+
+int set_memory_rox(unsigned long addr, int numpages)
+{
+	return set_memory_op(addr, numpages, CPA_OP_ROX);
+}
+
+int set_memory_rw(unsigned long addr, int numpages)
+{
+	return set_memory_op(addr, numpages, CPA_OP_RW);
+}
+
+#ifdef CONFIG_ARCH_HAS_SET_DIRECT_MAP
+static int set_direct_map(struct page *page, unsigned int nr, enum cpa_op op)
+{
+	struct cpa_data cpa = {
+		.addr = (unsigned long)page_address(page),
+		.numpages = nr,
+	};
+	int ret;
+
+	ret = cpa_prepare_op(&cpa, op);
+	if (ret)
+		return ret;
+
+	return change_page_attr_noflush(&cpa);
+}
+
+int set_direct_map_invalid_noflush(struct page *page, unsigned int nr)
+{
+	return set_direct_map(page, nr, CPA_OP_DIRECT_MAP_INVALID);
+}
+
+int set_direct_map_default_noflush(struct page *page, unsigned int nr)
+{
+	return set_direct_map(page, nr, CPA_OP_DIRECT_MAP_DEFAULT);
+}
+#endif /* CONFIG_ARCH_HAS_SET_DIRECT_MAP */

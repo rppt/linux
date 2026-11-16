@@ -134,4 +134,54 @@ static inline bool cpa_is_direct_map(unsigned long addr)
 }
 #endif
 
+/* Operations of the generic set_memory_*() and set_direct_map_*_noflush() */
+enum cpa_op {
+	CPA_OP_RO,
+	CPA_OP_RW,
+	CPA_OP_X,
+	CPA_OP_NX,
+	CPA_OP_ROX,
+	CPA_OP_DIRECT_MAP_INVALID,
+	CPA_OP_DIRECT_MAP_DEFAULT,
+	CPA_OP_NR
+};
+
+/**
+ * struct cpa_op_prot - the request of a set_memory() operation
+ * @set: the protection bits to set, in the architecture's PTE format
+ * @clr: the protection bits to clear, in the architecture's PTE format
+ */
+struct cpa_op_prot {
+	pgprot_t	set;
+	pgprot_t	clr;
+};
+
+static inline void cpa_init_op(struct cpa_data *cpa,
+			       const struct cpa_op_prot *prot)
+{
+	cpa->mask_set = prot->set;
+	cpa->mask_clr = prot->clr;
+}
+
+/**
+ * struct pageattr_info - the kernel mappings as the CPA core sees them
+ * @ops: the request of each set_memory() and set_direct_map() operation. An
+ *	empty entry makes the operation succeed without changing anything.
+ */
+struct pageattr_info {
+	struct cpa_op_prot	ops[CPA_OP_NR];
+};
+
+/**
+ * pageattr_arch_setup() - describe the kernel mappings to the CPA core
+ *
+ * Called once before the first request, from mm_core_init() or earlier by
+ * the architecture with pageattr_init().
+ *
+ * Return: the description of the kernel mappings.
+ */
+const struct pageattr_info *pageattr_arch_setup(void);
+
+void pageattr_init(void);
+
 #endif /* _LINUX_PAGEATTR_H */

@@ -1659,4 +1659,12 @@ static inline bool can_spin_trylock(void)
 /* char-mem.c */
 bool file_is_dev_zero(const struct file *file);
 
+#ifdef CONFIG_GENERIC_PAGEATTR
+void pageattr_init(void);
+#else
+static inline void pageattr_init(void)
+{
+}
+#endif
+
 #endif	/* __MM_INTERNAL_H */
