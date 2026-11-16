@@ -608,6 +608,8 @@ static int cpa_change_alias(struct cpa_data *cpa,
 	alias_cpa.mask_clr = __pgprot(pgprot_val(cpa->mask_clr) &
 				      pgprot_val(alias->prot));
 	alias_cpa.flags &= ~CPA_REQ_PAGES_ARRAY;
+	if (alias->flags & CPA_ALIAS_NO_SPLIT)
+		alias_cpa.flags &= ~CPA_REQ_SPLIT;
 	alias_cpa.state &= ~CPA_ST_FLUSHTLB;
 	alias_cpa.state |= CPA_ST_ALIAS;
 	alias_cpa.curpage = 0;

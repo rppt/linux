@@ -375,6 +375,7 @@ struct cpa_alias {
 
 /* cpa_alias::flags */
 #define CPA_ALIAS_DIRECT_MAP	0x01 /* the alias is the direct map */
+#define CPA_ALIAS_NO_SPLIT	0x02 /* CPA_REQ_SPLIT does not follow */
 #define CPA_ALIAS_IGNORE_ERRORS	0x04 /* the alias range is imprecise */
 
 /**
