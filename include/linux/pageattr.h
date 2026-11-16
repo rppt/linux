@@ -14,6 +14,7 @@
  * @curpage: the index of the first page of the current step of the walk
  * @curpages: the number of pages of the current step
  * @curpfn: the pfn of the first page of the current step
+ * @flags: CPA_REQ_* flags set by the caller
  * @state: CPA_ST_* flags set by the core
  */
 struct cpa_data {
@@ -24,6 +25,7 @@ struct cpa_data {
 	unsigned long	curpage;
 	unsigned long	curpages;
 	unsigned long	curpfn;
+	unsigned int	flags;
 	unsigned int	state;
 };
 
@@ -45,6 +47,9 @@ struct cpa_leaf {
 	unsigned long		pfn;
 	pgprot_t		prot;
 };
+
+/* cpa_data::flags */
+#define CPA_REQ_SPLIT		0x08 /* split large pages */
 
 /* cpa_data::state */
 #define CPA_ST_FLUSHTLB		0x01
@@ -92,7 +97,8 @@ int change_page_attr(struct cpa_data *cpa);
 /**
  * DOC: CPA architecture hooks
  *
- * The hooks run with cpa_lock held, except arch_cpa_flush().
+ * The hooks run with cpa_lock held, except arch_cpa_alloc_pgtable(), which
+ * may sleep, and arch_cpa_flush().
  */
 
 /**
@@ -119,6 +125,72 @@ void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot);
  * CPA_ST_FLUSH_ALL in @cpa->state means the request failed.
  */
 void arch_cpa_flush(struct cpa_data *cpa);
+
+/**
+ * arch_cpa_split_leaf() - split a large page
+ * @cpa: the request
+ * @leaf: the large page
+ * @table: the page table from arch_cpa_alloc_pgtable()
+ *
+ * Replace @leaf with @table, filled with entries that map the same memory
+ * with the same protection, so that no CPU keeps using a translation of the
+ * old size afterwards.
+ *
+ * Return: 0 on success, -errno on failure.
+ */
+#ifndef arch_cpa_split_leaf
+static inline int arch_cpa_split_leaf(struct cpa_data *cpa,
+				      struct cpa_leaf *leaf, void *table)
+{
+	return -EINVAL;
+}
+
+static inline bool arch_cpa_can_split(struct cpa_data *cpa,
+				      struct cpa_leaf *leaf)
+{
+	return false;
+}
+#define arch_cpa_can_split arch_cpa_can_split
+#endif
+
+/**
+ * arch_cpa_can_split() - check if a large page can be split
+ * @cpa: the request
+ * @leaf: the large page
+ *
+ * Called before the page table for the split is allocated. An architecture
+ * without arch_cpa_split_leaf() cannot split at all.
+ *
+ * Return: true if arch_cpa_split_leaf() can split @leaf.
+ */
+#ifndef arch_cpa_can_split
+static inline bool arch_cpa_can_split(struct cpa_data *cpa,
+				      struct cpa_leaf *leaf)
+{
+	return true;
+}
+#endif
+
+#ifndef arch_cpa_alloc_pgtable
+/**
+ * arch_cpa_alloc_pgtable() - allocate the page table for a split
+ * @cpa: the request
+ * @leaf: the large page to split
+ *
+ * An architecture overrides both arch_cpa_alloc_pgtable() and
+ * arch_cpa_free_pgtable() or none.
+ *
+ * Return: the page table, NULL on failure.
+ */
+void *arch_cpa_alloc_pgtable(struct cpa_data *cpa, struct cpa_leaf *leaf);
+
+/**
+ * arch_cpa_free_pgtable() - free a page table from arch_cpa_alloc_pgtable()
+ * @leaf: the large page the table was allocated for
+ * @table: the page table
+ */
+void arch_cpa_free_pgtable(struct cpa_leaf *leaf, void *table);
+#endif
 
 /**
  * cpa_is_direct_map() - check if an address is in the direct map

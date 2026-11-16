@@ -6,6 +6,7 @@
 #include <linux/mm.h>
 #include <linux/pageattr.h>
 #include <linux/cleanup.h>
+#include <linux/pgalloc.h>
 #include <linux/highmem.h>
 #include <linux/vmalloc.h>
 #include <linux/set_memory.h>
@@ -78,8 +79,26 @@ pte_t *cpa_lookup(struct cpa_data *cpa, unsigned long address,
 	return leaf->kpte;
 }
 
-static int should_split_large_page(struct cpa_data *cpa,
-				   struct cpa_leaf *leaf)
+#ifndef arch_cpa_alloc_pgtable
+void *arch_cpa_alloc_pgtable(struct cpa_data *cpa, struct cpa_leaf *leaf)
+{
+	if (leaf->level == PGTABLE_LEVEL_PMD)
+		return pte_alloc_one_kernel(&init_mm);
+
+	return pmd_alloc_one(&init_mm, leaf->addr);
+}
+
+void arch_cpa_free_pgtable(struct cpa_leaf *leaf, void *table)
+{
+	if (leaf->level == PGTABLE_LEVEL_PMD)
+		pte_free_kernel(&init_mm, table);
+	else
+		pmd_free(&init_mm, table);
+}
+#endif
+
+static int __should_split_large_page(struct cpa_data *cpa,
+				     struct cpa_leaf *leaf)
 {
 	unsigned long address = cpa_addr(cpa, cpa->curpage);
 	enum pgtable_level level = leaf->level;
@@ -133,6 +152,48 @@ static int should_split_large_page(struct cpa_data *cpa,
 	return 0;
 }
 
+static int should_split_large_page(struct cpa_data *cpa, struct cpa_leaf *leaf)
+{
+	if (cpa->flags & CPA_REQ_SPLIT)
+		return 1;
+
+	return __should_split_large_page(cpa, leaf);
+}
+
+static int split_large_page(struct cpa_data *cpa, struct cpa_leaf *leaf)
+{
+	unsigned long address = cpa_addr(cpa, cpa->curpage);
+	pte_t *kpte = leaf->kpte;
+	struct cpa_leaf tmp;
+	void *table;
+	int ret;
+
+	spin_unlock(&cpa_lock);
+	table = arch_cpa_alloc_pgtable(cpa, leaf);
+	spin_lock(&cpa_lock);
+	if (!table) {
+		/* A split this early in boot cannot work. */
+		WARN_ON_ONCE(!slab_is_available());
+		return -ENOMEM;
+	}
+
+	/*
+	 * Check for races, another CPU might have split this page
+	 * up for us already:
+	 */
+	if (cpa_lookup(cpa, address, &tmp) != kpte) {
+		arch_cpa_free_pgtable(leaf, table);
+		return 0;
+	}
+	*leaf = tmp;
+
+	ret = arch_cpa_split_leaf(cpa, leaf, table);
+	if (ret)
+		arch_cpa_free_pgtable(leaf, table);
+
+	return ret;
+}
+
 static int cpa_process_fault(struct cpa_data *cpa)
 {
 	unsigned long vaddr = cpa_addr(cpa, cpa->curpage);
@@ -160,9 +221,10 @@ static int __change_page_attr(struct cpa_data *cpa)
 {
 	unsigned long address;
 	struct cpa_leaf leaf;
-	int do_split;
+	int do_split, ret;
 
 	address = cpa_addr(cpa, cpa->curpage);
+repeat:
 	if (!cpa_lookup(cpa, address, &leaf))
 		return cpa_process_fault(cpa);
 
@@ -198,10 +260,16 @@ static int __change_page_attr(struct cpa_data *cpa)
 		return do_split;
 
 	/*
-	 * The large page would have to be split:
+	 * We have to split the large page:
 	 */
-	WARN_ON_ONCE(1);
-	return -EINVAL;
+	if (WARN_ON_ONCE(!arch_cpa_can_split(cpa, &leaf)))
+		return -EINVAL;
+
+	ret = split_large_page(cpa, &leaf);
+	if (!ret)
+		goto repeat;
+
+	return ret;
 }
 
 int change_page_attr_noflush(struct cpa_data *cpa)
@@ -212,7 +280,8 @@ int change_page_attr_noflush(struct cpa_data *cpa)
 	/*
 	 * No changes, easy!
 	 */
-	if (!(pgprot_val(cpa->mask_set) | pgprot_val(cpa->mask_clr)))
+	if (!(pgprot_val(cpa->mask_set) | pgprot_val(cpa->mask_clr)) &&
+	    !(cpa->flags & CPA_REQ_SPLIT))
 		return ret;
 
 	while (rempages) {
