@@ -65,6 +65,7 @@ struct cpa_leaf {
 #define CPA_REQ_NO_CHECK_ALIAS	0x02 /* Do not search for aliases */
 #define CPA_REQ_COLLAPSE	0x04 /* try to collapse large pages */
 #define CPA_REQ_SPLIT		0x08 /* split large pages */
+#define CPA_REQ_NO_FLUSH	0x10 /* the request only makes entries valid */
 
 /* cpa_data::state */
 #define CPA_ST_FLUSHTLB		0x01

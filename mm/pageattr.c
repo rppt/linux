@@ -680,7 +680,8 @@ int change_page_attr(struct cpa_data *cpa)
 	if (ret)
 		cpa->state |= CPA_ST_FLUSH_ALL;
 
-	arch_cpa_flush(cpa);
+	if (!(cpa->flags & CPA_REQ_NO_FLUSH))
+		arch_cpa_flush(cpa);
 
 	if (ret)
 		return ret;
