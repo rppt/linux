@@ -65,7 +65,7 @@ static pte_t *cpa_lookup_in_pgd(pgd_t *pgdp, unsigned long address,
 pte_t *cpa_lookup(struct cpa_data *cpa, unsigned long address,
 		  struct cpa_leaf *leaf)
 {
-	pgd_t *pgd = pgd_offset_k(address);
+	pgd_t *pgd = cpa_pgd(cpa, address);
 
 	leaf->kpte = cpa_lookup_in_pgd(pgd, address, &leaf->level);
 	if (!leaf->kpte || (leaf->level == PGTABLE_LEVEL_PTE &&
@@ -212,7 +212,7 @@ static int split_large_page(struct cpa_data *cpa, struct cpa_leaf *leaf)
 	return ret;
 }
 
-static int cpa_process_fault(struct cpa_data *cpa)
+int cpa_process_fault(struct cpa_data *cpa)
 {
 	unsigned long vaddr = cpa_addr(cpa, cpa->curpage);
 
@@ -252,7 +252,7 @@ static int __change_page_attr(struct cpa_data *cpa)
 	address = cpa_addr(cpa, cpa->curpage);
 repeat:
 	if (!cpa_lookup(cpa, address, &leaf))
-		return cpa_process_fault(cpa);
+		return arch_cpa_process_fault(cpa);
 
 	if (leaf.level == PGTABLE_LEVEL_PTE) {
 		pgprot_t old_prot = leaf.prot;
