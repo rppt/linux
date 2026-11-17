@@ -163,7 +163,13 @@ void arch_cpa_flush(struct cpa_data *cpa);
  *
  * Return: the new protection of @leaf.
  */
-pgprot_t arch_cpa_new_prot(struct cpa_data *cpa, struct cpa_leaf *leaf);
+#ifndef arch_cpa_new_prot
+static inline pgprot_t arch_cpa_new_prot(struct cpa_data *cpa,
+					 struct cpa_leaf *leaf)
+{
+	return cpa_req_prot(cpa, leaf);
+}
+#endif
 
 /**
  * arch_cpa_split_leaf() - split a large page
@@ -177,8 +183,27 @@ pgprot_t arch_cpa_new_prot(struct cpa_data *cpa, struct cpa_leaf *leaf);
  *
  * Return: 0 on success, -errno on failure.
  */
-int arch_cpa_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf,
-			void *table);
+#ifndef arch_cpa_split_leaf
+static inline int arch_cpa_split_leaf(struct cpa_data *cpa,
+				      struct cpa_leaf *leaf, void *table)
+{
+	return -EINVAL;
+}
+#endif
+
+/**
+ * cpa_is_direct_map() - check if an address is in the direct map
+ * @addr: the virtual address
+ *
+ * Return: true if @addr is in the range of the direct map, which may have
+ * holes.
+ */
+#ifndef cpa_is_direct_map
+static inline bool cpa_is_direct_map(unsigned long addr)
+{
+	return addr >= PAGE_OFFSET && addr < (unsigned long)high_memory;
+}
+#endif
 
 /**
  * arch_cpa_process_fault() - handle a page without a mapping
@@ -186,7 +211,12 @@ int arch_cpa_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf,
  *
  * Return: 0 to continue the walk, -errno to fail the request.
  */
-int arch_cpa_process_fault(struct cpa_data *cpa);
+#ifndef arch_cpa_process_fault
+static inline int arch_cpa_process_fault(struct cpa_data *cpa)
+{
+	return cpa_process_fault(cpa);
+}
+#endif
 
 /**
  * arch_cpa_process_alias() - change the aliases of the current pages
@@ -199,7 +229,12 @@ int arch_cpa_process_fault(struct cpa_data *cpa);
  *
  * Return: 0 on success, -errno on failure.
  */
-int arch_cpa_process_alias(struct cpa_data *cpa);
+#ifndef arch_cpa_process_alias
+static inline int arch_cpa_process_alias(struct cpa_data *cpa)
+{
+	return 0;
+}
+#endif
 
 /**
  * arch_cpa_collapse() - collapse the large pages of a request
@@ -208,7 +243,11 @@ int arch_cpa_process_alias(struct cpa_data *cpa);
  * Called with init_mm write locked and cpa_lock held after a successful
  * CPA_REQ_COLLAPSE request was flushed.
  */
-void arch_cpa_collapse(struct cpa_data *cpa);
+#ifndef arch_cpa_collapse
+static inline void arch_cpa_collapse(struct cpa_data *cpa)
+{
+}
+#endif
 
 /* Operations of the generic set_memory_*() and set_direct_map_*_noflush() */
 enum cpa_op {
