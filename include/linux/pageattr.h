@@ -126,8 +126,8 @@ void cpa_report_meminfo(struct seq_file *m, unsigned long levels);
 /**
  * DOC: CPA architecture hooks
  *
- * The hooks run with cpa_lock held, except arch_cpa_process_alias() and
- * arch_cpa_flush().
+ * The hooks run with cpa_lock held, except arch_cpa_alloc_pgtable(), which
+ * may sleep, arch_cpa_process_alias() and arch_cpa_flush().
  */
 
 /**
@@ -220,6 +220,27 @@ static inline bool arch_cpa_can_split(struct cpa_data *cpa,
 {
 	return true;
 }
+#endif
+
+#ifndef arch_cpa_alloc_pgtable
+/**
+ * arch_cpa_alloc_pgtable() - allocate the page table for a split
+ * @cpa: the request
+ * @leaf: the large page to split
+ *
+ * An architecture overrides both arch_cpa_alloc_pgtable() and
+ * arch_cpa_free_pgtable() or none.
+ *
+ * Return: the page table, NULL on failure.
+ */
+void *arch_cpa_alloc_pgtable(struct cpa_data *cpa, struct cpa_leaf *leaf);
+
+/**
+ * arch_cpa_free_pgtable() - free a page table from arch_cpa_alloc_pgtable()
+ * @leaf: the large page the table was allocated for
+ * @table: the page table, NULL for a group of entries
+ */
+void arch_cpa_free_pgtable(struct cpa_leaf *leaf, void *table);
 #endif
 
 /**
