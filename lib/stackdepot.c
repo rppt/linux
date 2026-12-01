@@ -150,6 +150,7 @@ static void init_stack_table(unsigned long entries)
 int __init stack_depot_early_init(void)
 {
 	unsigned long entries = 0;
+	unsigned int shift;
 
 	/* This function must be called only once, from mm_init(). */
 	if (WARN_ON(__stack_depot_early_init_passed))
@@ -192,8 +193,7 @@ int __init stack_depot_early_init(void)
 						entries,
 						STACK_HASH_TABLE_SCALE,
 						HASH_EARLY,
-						NULL,
-						&stack_hash_mask,
+						&shift,
 						1UL << STACK_BUCKET_NUMBER_ORDER_MIN,
 						1UL << STACK_BUCKET_NUMBER_ORDER_MAX);
 	if (!stack_table) {
@@ -201,13 +201,8 @@ int __init stack_depot_early_init(void)
 		stack_depot_disabled = true;
 		return -ENOMEM;
 	}
-	if (!entries) {
-		/*
-		 * Obtain the number of entries that was calculated by
-		 * alloc_large_system_hash().
-		 */
-		entries = stack_hash_mask + 1;
-	}
+	entries = 1UL << shift;
+	stack_hash_mask = entries - 1;
 	init_stack_table(entries);
 
 	pr_info("allocating space for %u stack pools via memblock\n",

@@ -196,7 +196,7 @@ void __init __pv_init_lock_hash(void)
 					       sizeof(struct pv_hash_entry),
 					       pv_hash_size, 0,
 					       HASH_EARLY | HASH_ZERO,
-					       &pv_lock_hash_bits, NULL,
+					       &pv_lock_hash_bits,
 					       pv_hash_size, pv_hash_size);
 }
 

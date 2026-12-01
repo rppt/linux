@@ -2666,9 +2666,9 @@ void __init inode_init_early(void)
 					14,
 					HASH_EARLY | HASH_ZERO,
 					&i_hash_shift,
-					&i_hash_mask,
 					0,
 					0);
+	i_hash_mask = (1U << i_hash_shift) - 1;
 }
 
 void __init inode_init(void)
@@ -2692,9 +2692,9 @@ void __init inode_init(void)
 					14,
 					HASH_ZERO,
 					&i_hash_shift,
-					&i_hash_mask,
 					0,
 					0);
+	i_hash_mask = (1U << i_hash_shift) - 1;
 }
 
 void init_special_inode(struct inode *inode, umode_t mode, dev_t rdev)
