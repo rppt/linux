@@ -6486,12 +6486,14 @@ void __init mnt_init(void)
 				sizeof(struct hlist_head),
 				mhash_entries, 19,
 				HASH_ZERO,
-				&m_hash_shift, &m_hash_mask, 0, 0);
+				&m_hash_shift, 0, 0);
+	m_hash_mask = (1U << m_hash_shift) - 1;
 	mountpoint_hashtable = alloc_large_system_hash("Mountpoint-cache",
 				sizeof(struct hlist_head),
 				mphash_entries, 19,
 				HASH_ZERO,
-				&mp_hash_shift, &mp_hash_mask, 0, 0);
+				&mp_hash_shift, 0, 0);
+	mp_hash_mask = (1U << mp_hash_shift) - 1;
 
 	kernfs_init();
 

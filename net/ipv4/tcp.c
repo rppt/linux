@@ -5326,7 +5326,7 @@ void __init tcp_init(void)
 {
 	int max_rshare, max_wshare, cnt;
 	unsigned long limit;
-	unsigned int i;
+	unsigned int i, shift;
 
 	BUILD_BUG_ON(TCP_MIN_SND_MSS <= MAX_TCP_OPTION_SPACE);
 	BUILD_BUG_ON(sizeof(struct tcp_skb_cb) >
@@ -5366,10 +5366,10 @@ void __init tcp_init(void)
 					thash_entries,
 					17, /* one slot per 128 KB of memory */
 					0,
-					NULL,
-					&tcp_hashinfo.ehash_mask,
+					&shift,
 					0,
 					thash_entries ? 0 : 512 * 1024);
+	tcp_hashinfo.ehash_mask = (1U << shift) - 1;
 	for (i = 0; i <= tcp_hashinfo.ehash_mask; i++)
 		INIT_HLIST_NULLS_HEAD(&tcp_hashinfo.ehash[i].chain, i);
 
@@ -5382,7 +5382,6 @@ void __init tcp_init(void)
 					17, /* one slot per 128 KB of memory */
 					0,
 					&tcp_hashinfo.bhash_size,
-					NULL,
 					0,
 					64 * 1024);
 	tcp_hashinfo.bhash_size = 1U << tcp_hashinfo.bhash_size;

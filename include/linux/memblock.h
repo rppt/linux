@@ -585,7 +585,6 @@ extern void *alloc_large_system_hash(const char *tablename,
 				     int scale,
 				     int flags,
 				     unsigned int *_hash_shift,
-				     unsigned int *_hash_mask,
 				     unsigned long low_limit,
 				     unsigned long high_limit);
 

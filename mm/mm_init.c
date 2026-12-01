@@ -2364,7 +2364,6 @@ void *__init alloc_large_system_hash(const char *tablename,
 				     int scale,
 				     int flags,
 				     unsigned int *_hash_shift,
-				     unsigned int *_hash_mask,
 				     unsigned long low_limit,
 				     unsigned long high_limit)
 {
@@ -2452,8 +2451,6 @@ void *__init alloc_large_system_hash(const char *tablename,
 
 	if (_hash_shift)
 		*_hash_shift = log2qty;
-	if (_hash_mask)
-		*_hash_mask = (1 << log2qty) - 1;
 
 	return table;
 }

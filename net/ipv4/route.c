@@ -3772,6 +3772,7 @@ static const struct rtnl_msg_handler ip_rt_rtnl_msg_handlers[] __initconst = {
 int __init ip_rt_init(void)
 {
 	void *idents_hash;
+	unsigned int shift;
 	int cpu;
 
 	/* For modern hosts, this will use 2 MB of memory */
@@ -3780,10 +3781,10 @@ int __init ip_rt_init(void)
 					      0,
 					      16, /* one bucket per 64 KB */
 					      HASH_ZERO,
-					      NULL,
-					      &ip_idents_mask,
+					      &shift,
 					      2048,
 					      256*1024);
+	ip_idents_mask = (1U << shift) - 1;
 
 	ip_idents = idents_hash;
 

@@ -3729,9 +3729,9 @@ static void __init udp_table_init(struct udp_table *table, const char *name)
 					      21, /* one slot per 2 MB */
 					      0,
 					      &table->log,
-					      &table->mask,
 					      UDP_HTABLE_SIZE_MIN,
 					      UDP_HTABLE_SIZE_MAX);
+	table->mask = (1U << table->log) - 1;
 
 	table->hash2 = (void *)(table->hash + (table->mask + 1));
 	for (i = 0; i <= table->mask; i++) {
