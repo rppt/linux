@@ -15,7 +15,6 @@
 #include <linux/jhash.h>
 #include <linux/interrupt.h>
 #include <linux/list.h>
-#include <linux/memblock.h>
 #include <linux/nospec.h>
 #include <linux/posix-clock.h>
 #include <linux/posix-timers.h>
@@ -1569,7 +1568,6 @@ static const struct k_clock *clockid_to_kclock(const clockid_t id)
 static int __init posixtimer_init(void)
 {
 	unsigned long i, size;
-	unsigned int shift;
 
 	posix_timers_cache = kmem_cache_create("posix_timers_cache",
 					       sizeof(struct k_itimer),
@@ -1581,9 +1579,11 @@ static int __init posixtimer_init(void)
 	else
 		size = roundup_pow_of_two(512 * num_possible_cpus());
 
-	timer_buckets = alloc_large_system_hash("posixtimers", sizeof(*timer_buckets),
-						size, 0, 0, &shift, size, size);
-	size = 1UL << shift;
+	timer_buckets = kvmalloc_array(size, sizeof(*timer_buckets), GFP_KERNEL);
+	if (!timer_buckets)
+		panic("posixtimers: failed to allocate hash table\n");
+	pr_info("posixtimers hash table entries: %lu (%lu bytes)\n",
+		size, size * sizeof(*timer_buckets));
 	timer_hashmask = size - 1;
 
 	for (i = 0; i < size; i++) {
