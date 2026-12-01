@@ -1628,6 +1628,7 @@ static int __ref kernel_init(void *unused)
 	ftrace_free_init_mem();
 	kgdb_free_init_mem();
 	exit_boot_config();
+	memblock_discard();
 	free_initmem();
 	mark_readonly();
 

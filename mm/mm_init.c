@@ -2323,9 +2323,6 @@ void __init page_alloc_init_late(void)
 	mem_init_print_info();
 	buffer_init();
 
-	/* Discard memblock private memory */
-	memblock_discard();
-
 	for_each_node_state(nid, N_MEMORY)
 		shuffle_free_memory(NODE_DATA(nid));
 
