@@ -451,6 +451,7 @@ void mptcp_token_destroy(struct mptcp_sock *msk)
 
 void __init mptcp_token_init(void)
 {
+	unsigned int shift;
 	int i;
 
 	token_hash = alloc_large_system_hash("MPTCP token",
@@ -458,10 +459,10 @@ void __init mptcp_token_init(void)
 					     0,
 					     20,/* one slot per 1MB of memory */
 					     HASH_ZERO,
-					     NULL,
-					     &token_mask,
+					     &shift,
 					     0,
 					     64 * 1024);
+	token_mask = (1U << shift) - 1;
 	for (i = 0; i < token_mask + 1; ++i) {
 		INIT_HLIST_NULLS_HEAD(&token_hash[i].req_chain, i);
 		INIT_HLIST_NULLS_HEAD(&token_hash[i].msk_chain, i);

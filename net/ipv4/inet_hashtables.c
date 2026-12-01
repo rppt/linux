@@ -1291,17 +1291,17 @@ void __init inet_hashinfo2_init(struct inet_hashinfo *h, const char *name,
 				unsigned long low_limit,
 				unsigned long high_limit)
 {
-	unsigned int i;
+	unsigned int i, shift;
 
 	h->lhash2 = alloc_large_system_hash(name,
 					    sizeof(*h->lhash2),
 					    numentries,
 					    scale,
 					    0,
-					    NULL,
-					    &h->lhash2_mask,
+					    &shift,
 					    low_limit,
 					    high_limit);
+	h->lhash2_mask = (1U << shift) - 1;
 
 	for (i = 0; i <= h->lhash2_mask; i++) {
 		spin_lock_init(&h->lhash2[i].lock);
