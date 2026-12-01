@@ -184,20 +184,22 @@ static unsigned int pv_lock_hash_bits __read_mostly;
 void __init __pv_init_lock_hash(void)
 {
 	int pv_hash_size = ALIGN(4 * num_possible_cpus(), PV_HE_PER_LINE);
+	unsigned long entries;
+	size_t size;
 
 	if (pv_hash_size < PV_HE_MIN)
 		pv_hash_size = PV_HE_MIN;
 
+	pv_lock_hash_bits = ilog2(pv_hash_size);
+	entries = 1UL << pv_lock_hash_bits;
+	size = entries * sizeof(*pv_lock_hash);
+
 	/*
-	 * Allocate space from bootmem which should be page-size aligned
+	 * Allocate space from memblock which should be page-size aligned
 	 * and hence cacheline aligned.
 	 */
-	pv_lock_hash = alloc_large_system_hash("PV qspinlock",
-					       sizeof(struct pv_hash_entry),
-					       pv_hash_size, 0,
-					       HASH_EARLY | HASH_ZERO,
-					       &pv_lock_hash_bits, NULL,
-					       pv_hash_size, pv_hash_size);
+	pv_lock_hash = memblock_alloc_or_panic(size, PAGE_SIZE);
+	pr_info("PV qspinlock hash table entries: %lu (%zu bytes)\n", entries, size);
 }
 
 #define for_each_hash_entry(he, offset, hash)						\
