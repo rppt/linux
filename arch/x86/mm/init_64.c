@@ -1511,12 +1511,13 @@ void __meminit vmemmap_set_pmd(pmd_t *pmd, void *p, int node,
 }
 
 int __meminit vmemmap_check_pmd(pmd_t *pmd, int node,
-				unsigned long addr, unsigned long next)
+				unsigned long addr, unsigned long next,
+				struct vmem_altmap *altmap)
 {
 	int large = pmd_leaf(*pmd);
 
 	if (pmd_leaf(*pmd)) {
-		vmemmap_verify((pte_t *)pmd, node, addr, next);
+		vmemmap_verify((pte_t *)pmd, node, addr, next, altmap);
 		vmemmap_use_sub_pmd(addr, next);
 	}
 

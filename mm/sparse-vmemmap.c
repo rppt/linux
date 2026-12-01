@@ -115,10 +115,20 @@ static void * __meminit altmap_alloc_block_buf(unsigned long size,
 }
 
 void __meminit vmemmap_verify(pte_t *pte, int node,
-				unsigned long start, unsigned long end)
+				unsigned long start, unsigned long end,
+				struct vmem_altmap *altmap)
 {
 	unsigned long pfn = pte_pfn(ptep_get(pte));
-	int actual_node = early_pfn_to_nid(pfn);
+	int actual_node;
+
+	/* altmap is a part of the memory being added */
+	if (altmap)
+		return;
+
+	if (!slab_is_available() || IS_ENABLED(CONFIG_ARCH_KEEP_MEMBLOCK))
+		actual_node = early_pfn_to_nid(pfn);
+	else
+		actual_node = pfn_to_nid(pfn);
 
 	if (node_distance(actual_node, node) > LOCAL_DISTANCE)
 		pr_warn_once("[%lx-%lx] potential offnode page_structs\n",
@@ -377,7 +387,7 @@ int __meminit vmemmap_populate_basepages(unsigned long start, unsigned long end,
 		pte = vmemmap_pte_populate(pmd, addr, node, altmap);
 		if (!pte)
 			return -ENOMEM;
-		vmemmap_verify(pte, node, addr, addr + PAGE_SIZE);
+		vmemmap_verify(pte, node, addr, addr + PAGE_SIZE, altmap);
 	}
 
 	return 0;
@@ -413,11 +423,12 @@ void __weak __meminit vmemmap_set_pmd(pmd_t *pmd, void *p, int node,
 }
 
 int __weak __meminit vmemmap_check_pmd(pmd_t *pmd, int node,
-				       unsigned long addr, unsigned long next)
+				       unsigned long addr, unsigned long next,
+				       struct vmem_altmap *altmap)
 {
 	if (!pmd_leaf(pmdp_get(pmd)))
 		return 0;
-	vmemmap_verify((pte_t *)pmd, node, addr, next);
+	vmemmap_verify((pte_t *)pmd, node, addr, next, altmap);
 
 	return 1;
 }
@@ -469,7 +480,7 @@ int __meminit vmemmap_populate_hugepages(unsigned long start, unsigned long end,
 				 */
 				return -ENOMEM;
 			}
-		} else if (vmemmap_check_pmd(pmd, node, addr, next)) {
+		} else if (vmemmap_check_pmd(pmd, node, addr, next, altmap)) {
 			if (WARN_ON_ONCE(section_vmemmap_optimizable(ms)))
 				return -EOPNOTSUPP;
 			continue;

@@ -989,12 +989,13 @@ bool vmemmap_can_optimize(struct vmem_altmap *altmap, struct dev_pagemap *pgmap)
 #endif
 
 int __meminit vmemmap_check_pmd(pmd_t *pmdp, int node,
-				unsigned long addr, unsigned long next)
+				unsigned long addr, unsigned long next,
+				struct vmem_altmap *altmap)
 {
 	int large = pmd_leaf(*pmdp);
 
 	if (large)
-		vmemmap_verify(pmdp_ptep(pmdp), node, addr, next);
+		vmemmap_verify(pmdp_ptep(pmdp), node, addr, next, altmap);
 
 	return large;
 }
@@ -1009,8 +1010,6 @@ void __meminit vmemmap_set_pmd(pmd_t *pmdp, void *p, int node,
 	entry = pfn_pte(__pa(p) >> PAGE_SHIFT, PAGE_KERNEL);
 	set_pte_at(&init_mm, addr, ptep, entry);
 	asm volatile("ptesync": : :"memory");
-
-	vmemmap_verify(ptep, node, addr, next);
 }
 
 static pte_t * __meminit radix__vmemmap_pte_populate(pmd_t *pmdp, unsigned long addr,
@@ -1187,6 +1186,7 @@ int __meminit radix__vmemmap_populate(unsigned long start, unsigned long end, in
 			p = vmemmap_alloc_block_buf(PMD_SIZE, node, altmap);
 			if (p) {
 				vmemmap_set_pmd(pmd, p, node, addr, next);
+				vmemmap_verify(pmdp_ptep(pmd), node, addr, next, altmap);
 				pr_debug("PMD_SIZE vmemmap mapping\n");
 				continue;
 			} else {
@@ -1198,7 +1198,7 @@ int __meminit radix__vmemmap_populate(unsigned long start, unsigned long end, in
 				 */
 				goto base_mapping;
 			}
-		} else if (vmemmap_check_pmd(pmd, node, addr, next)) {
+		} else if (vmemmap_check_pmd(pmd, node, addr, next, altmap)) {
 			/*
 			 * If a huge mapping exist due to early call to
 			 * vmemmap_populate, let's try to use that.
@@ -1219,7 +1219,7 @@ base_mapping:
 		if (!pte)
 			return -ENOMEM;
 
-		vmemmap_verify(pte, node, addr, addr + PAGE_SIZE);
+		vmemmap_verify(pte, node, addr, addr + PAGE_SIZE, altmap);
 		next = addr + PAGE_SIZE;
 	}
 	return 0;
@@ -1290,7 +1290,7 @@ int __meminit vmemmap_populate_compound_pages(unsigned long start_pfn,
 				pte = radix__vmemmap_pte_populate(pmd, addr, node, NULL, NULL);
 				if (!pte)
 					return -ENOMEM;
-				vmemmap_verify(pte, node, addr, addr + PAGE_SIZE);
+				vmemmap_verify(pte, node, addr, addr + PAGE_SIZE, NULL);
 
 				next = addr + PAGE_SIZE;
 				continue;
@@ -1299,7 +1299,7 @@ int __meminit vmemmap_populate_compound_pages(unsigned long start_pfn,
 			pte = radix__vmemmap_pte_populate(pmd, addr, node, NULL, tail_page);
 			if (!pte)
 				return -ENOMEM;
-			vmemmap_verify(pte, node, addr, addr + PAGE_SIZE);
+			vmemmap_verify(pte, node, addr, addr + PAGE_SIZE, NULL);
 
 			next = addr + PAGE_SIZE;
 			continue;
