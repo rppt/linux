@@ -6475,6 +6475,23 @@ static void __init init_mount_tree(void)
 	ns_tree_add(&init_mnt_ns);
 }
 
+static struct hlist_head * __init mnt_alloc_hash(const char *name,
+						 unsigned long entries,
+						 unsigned int *shift)
+{
+	struct hlist_head *table;
+
+	*shift = large_system_hash_shift(sizeof(*table), entries, 19, 0, 0,
+					 HASH_ADAPTIVE);
+	table = kvcalloc(1UL << *shift, sizeof(*table), GFP_KERNEL);
+	if (!table)
+		panic("%s: failed to allocate hash table\n", name);
+	pr_info("%s hash table entries: %lu (%zu bytes)\n", name,
+		1UL << *shift, sizeof(*table) << *shift);
+
+	return table;
+}
+
 void __init mnt_init(void)
 {
 	int err;
@@ -6482,17 +6499,11 @@ void __init mnt_init(void)
 	mnt_cache = kmem_cache_create("mnt_cache", sizeof(struct mount),
 			0, SLAB_HWCACHE_ALIGN|SLAB_PANIC|SLAB_ACCOUNT, NULL);
 
-	mount_hashtable = alloc_large_system_hash("Mount-cache",
-				sizeof(struct hlist_head),
-				mhash_entries, 19,
-				HASH_ZERO,
-				&m_hash_shift, 0, 0);
+	mount_hashtable = mnt_alloc_hash("Mount-cache", mhash_entries,
+					 &m_hash_shift);
 	m_hash_mask = (1U << m_hash_shift) - 1;
-	mountpoint_hashtable = alloc_large_system_hash("Mountpoint-cache",
-				sizeof(struct hlist_head),
-				mphash_entries, 19,
-				HASH_ZERO,
-				&mp_hash_shift, 0, 0);
+	mountpoint_hashtable = mnt_alloc_hash("Mountpoint-cache",
+					      mphash_entries, &mp_hash_shift);
 	mp_hash_mask = (1U << mp_hash_shift) - 1;
 
 	kernfs_init();
