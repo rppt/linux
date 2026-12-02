@@ -1863,9 +1863,9 @@ static __init int kho_init(void)
 	if (err)
 		goto err_free_fdt;
 
-	WARN_ON_ONCE(kho_debugfs_blob_add(&kho_out.dbg, "fdt",
-					  kho_out.fdt,
-					  fdt_totalsize(kho_out.fdt), true));
+	/* The FDT grows when subtrees are added, expose the entire page */
+	WARN_ON_ONCE(kho_debugfs_blob_add(&kho_out.dbg, "fdt", kho_out.fdt,
+					  PAGE_SIZE, true));
 
 	if (fdt) {
 		kho_in_debugfs_init(&kho_in.dbg, fdt);
