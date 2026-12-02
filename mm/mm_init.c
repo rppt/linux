@@ -2362,24 +2362,16 @@ static void *__init alloc_large_hash_early(unsigned long size, int flags)
 
 static void *__init alloc_large_hash_late(unsigned long size, int flags)
 {
-	gfp_t gfp_flags = GFP_ATOMIC;
-	void *table;
+	gfp_t gfp_flags = GFP_KERNEL;
 
 	if (flags & HASH_ZERO)
 		gfp_flags |= __GFP_ZERO;
 
-	if (get_order(size) > MAX_PAGE_ORDER || hashdist)
+	/* kvmalloc() refuses allocations larger than INT_MAX */
+	if (size > INT_MAX)
 		return vmalloc_huge(size, gfp_flags);
 
-	/*
-	 * If bucketsize is not a power-of-two, we may free
-	 * some pages at the end of hash table which
-	 * alloc_pages_exact() automatically does
-	 */
-	table = alloc_pages_exact(size, gfp_flags);
-	kmemleak_alloc(table, size, 1, gfp_flags);
-
-	return table;
+	return kvmalloc(size, gfp_flags);
 }
 
 /*
