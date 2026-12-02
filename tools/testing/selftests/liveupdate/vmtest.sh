@@ -46,13 +46,16 @@ EOF
 }
 
 function cleanup() {
+	local rc=$?
+
 	if [ "$KEEP_WORKSPACE" -eq 1 ]; then
 		echo "# Workspace preserved at: $workspace_dir"
 	else
 		rm -fr "$workspace_dir"
 	fi
 
-	ktap_finished
+	ktap_print_totals
+	exit "$rc"
 }
 
 function skip() {
