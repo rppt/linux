@@ -360,6 +360,7 @@ out_free_control_pages:
 out_free_post_load_bufs:
 	kimage_file_post_load_cleanup(image);
 out_free_image:
+	kimage_free_cma(image);
 	kfree(image);
 	return ret;
 }

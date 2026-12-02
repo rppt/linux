@@ -571,7 +571,7 @@ static void kimage_free_entry(kimage_entry_t entry)
 	kimage_free_pages(page);
 }
 
-static void kimage_free_cma(struct kimage *image)
+void kimage_free_cma(struct kimage *image)
 {
 	unsigned long i;
 
