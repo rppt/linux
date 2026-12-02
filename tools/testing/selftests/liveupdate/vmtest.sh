@@ -197,7 +197,7 @@ function target_to_arch() {
 	case $target in
 	     aarch64) echo "arm64" ;;
 	     x86_64) echo "x86" ;;
-	     *) skip "architecture $target is not supported"
+	     *) return 1 ;;
 	esac
 }
 
@@ -241,7 +241,10 @@ function main() {
 
 	detect_cross_compile "$target"
 
-	local arch=$(target_to_arch "$target")
+	local arch
+
+	arch=$(target_to_arch "$target") ||
+		skip "architecture $target is not supported"
 
 	if [ -z "$build_dir" ]; then
 		build_dir="$kernel_dir/.luo_test_build.$arch"
