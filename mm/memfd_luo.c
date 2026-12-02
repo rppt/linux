@@ -516,6 +516,9 @@ put_folios:
 
 static int memfd_luo_retrieve(struct liveupdate_file_op_args *args)
 {
+	const u32 write_seals = F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE |
+				F_SEAL_FUTURE_WRITE;
+	unsigned int flags = MFD_ALLOW_SEALING;
 	struct memfd_luo_folio_ser *folios_ser;
 	struct memfd_luo_ser *ser;
 	struct file *file;
@@ -532,10 +535,19 @@ static int memfd_luo_retrieve(struct liveupdate_file_op_args *args)
 	}
 
 	/*
+	 * Adding F_SEAL_EXEC to an executable memfd also adds the write seals,
+	 * so a memfd with F_SEAL_EXEC but without the write seals was not
+	 * executable.
+	 */
+	if ((ser->seals & F_SEAL_EXEC) &&
+	    (ser->seals & write_seals) != write_seals)
+		flags |= MFD_NOEXEC_SEAL;
+
+	/*
 	 * The seals are preserved. Allow sealing here so they can be added
 	 * later.
 	 */
-	file = memfd_alloc_file("", MFD_ALLOW_SEALING);
+	file = memfd_alloc_file("", flags);
 	if (IS_ERR(file)) {
 		pr_err("failed to setup file: %pe\n", file);
 		err = PTR_ERR(file);
