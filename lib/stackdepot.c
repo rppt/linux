@@ -183,25 +183,24 @@ int __init stack_depot_early_init(void)
 
 	/*
 	 * If stack_bucket_number_order is not set, leave entries as 0 to rely
-	 * on the automatic calculations performed by alloc_large_system_hash().
+	 * on the automatic calculations performed by large_system_hash_shift().
 	 */
 	if (stack_bucket_number_order)
 		entries = 1UL << stack_bucket_number_order;
-	pr_info("allocating hash table via alloc_large_system_hash\n");
-	stack_table = alloc_large_system_hash("stackdepot",
-						sizeof(struct list_head),
-						entries,
-						STACK_HASH_TABLE_SCALE,
-						HASH_EARLY,
-						&shift,
-						1UL << STACK_BUCKET_NUMBER_ORDER_MIN,
-						1UL << STACK_BUCKET_NUMBER_ORDER_MAX);
+	shift = large_system_hash_shift(sizeof(struct list_head), entries,
+					STACK_HASH_TABLE_SCALE,
+					STACK_BUCKET_NUMBER_ORDER_MIN,
+					STACK_BUCKET_NUMBER_ORDER_MAX, 0);
+	entries = 1UL << shift;
+
+	pr_info("allocating hash table of %lu entries via memblock\n", entries);
+	stack_table = memblock_alloc_raw(entries * sizeof(struct list_head),
+					 SMP_CACHE_BYTES);
 	if (!stack_table) {
 		pr_err("hash table allocation failed, disabling\n");
 		stack_depot_disabled = true;
 		return -ENOMEM;
 	}
-	entries = 1UL << shift;
 	stack_hash_mask = entries - 1;
 	init_stack_table(entries);
 
