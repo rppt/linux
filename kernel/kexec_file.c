@@ -692,7 +692,7 @@ static int kexec_walk_resources(struct kexec_buf *kbuf,
 static int kexec_alloc_contig(struct kexec_buf *kbuf)
 {
 	size_t nr_pages = kbuf->memsz >> PAGE_SHIFT;
-	unsigned long mem;
+	unsigned long mem, end;
 	struct page *p;
 
 	/* User space disabled CMA allocations, bail out. */
@@ -710,20 +710,31 @@ static int kexec_alloc_contig(struct kexec_buf *kbuf)
 	pr_debug("allocated %zu DMA pages at 0x%lx", nr_pages, page_to_boot_pfn(p));
 
 	mem = page_to_boot_pfn(p) << PAGE_SHIFT;
+	end = mem + kbuf->memsz - 1;
 
-	if (kimage_is_destination_range(kbuf->image, mem, mem + kbuf->memsz)) {
-		/* Our region is already in use by a statically defined one. Bail out. */
-		pr_debug("CMA overlaps existing mem: 0x%lx+0x%lx\n", mem, kbuf->memsz);
-		dma_release_from_contiguous(NULL, p, nr_pages);
-		return -EBUSY;
-	}
+	/*
+	 * CMA limits the alignment to CONFIG_CMA_ALIGNMENT and doesn't know
+	 * where the buffer may be placed.
+	 */
+	if (!IS_ALIGNED(mem, kbuf->buf_align) || mem < kbuf->buf_min ||
+	    end > kbuf->buf_max)
+		goto release;
 
-	kbuf->mem = page_to_boot_pfn(p) << PAGE_SHIFT;
+	if (kimage_is_destination_range(kbuf->image, mem, end) ||
+	    arch_check_excluded_range(kbuf->image, mem, end))
+		goto release;
+
+	kbuf->mem = mem;
 	kbuf->cma = p;
 
 	arch_kexec_post_alloc_pages(page_address(p), (int)nr_pages, 0);
 
 	return 0;
+
+release:
+	pr_debug("CMA block does not fit: 0x%lx+0x%lx\n", mem, kbuf->memsz);
+	dma_release_from_contiguous(NULL, p, nr_pages);
+	return -EBUSY;
 }
 
 /**
