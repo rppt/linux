@@ -441,7 +441,6 @@ int crash_load_dm_crypt_keys(struct kimage *image)
 	r = kexec_add_buffer(&kbuf);
 	if (r) {
 		pr_err("Failed to call kexec_add_buffer, ret=%d\n", r);
-		kvfree((void *)kbuf.buffer);
 		return r;
 	}
 	image->dm_crypt_keys_addr = kbuf.mem;
