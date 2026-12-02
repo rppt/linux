@@ -2417,30 +2417,27 @@ void *__init alloc_large_system_hash(const char *tablename,
 	log2qty = ilog2(numentries);
 
 	gfp_flags = (flags & HASH_ZERO) ? GFP_ATOMIC | __GFP_ZERO : GFP_ATOMIC;
-	do {
-		virt = false;
-		size = bucketsize << log2qty;
-		if (flags & HASH_EARLY) {
-			if (flags & HASH_ZERO)
-				table = memblock_alloc(size, SMP_CACHE_BYTES);
-			else
-				table = memblock_alloc_raw(size,
-							   SMP_CACHE_BYTES);
-		} else if (get_order(size) > MAX_PAGE_ORDER || hashdist) {
-			table = vmalloc_huge(size, gfp_flags);
-			virt = true;
-			if (table)
-				huge = is_vm_area_hugepages(table);
-		} else {
-			/*
-			 * If bucketsize is not a power-of-two, we may free
-			 * some pages at the end of hash table which
-			 * alloc_pages_exact() automatically does
-			 */
-			table = alloc_pages_exact(size, gfp_flags);
-			kmemleak_alloc(table, size, 1, gfp_flags);
-		}
-	} while (!table && size > PAGE_SIZE && --log2qty);
+	virt = false;
+	size = bucketsize << log2qty;
+	if (flags & HASH_EARLY) {
+		if (flags & HASH_ZERO)
+			table = memblock_alloc(size, SMP_CACHE_BYTES);
+		else
+			table = memblock_alloc_raw(size, SMP_CACHE_BYTES);
+	} else if (get_order(size) > MAX_PAGE_ORDER || hashdist) {
+		table = vmalloc_huge(size, gfp_flags);
+		virt = true;
+		if (table)
+			huge = is_vm_area_hugepages(table);
+	} else {
+		/*
+		 * If bucketsize is not a power-of-two, we may free
+		 * some pages at the end of hash table which
+		 * alloc_pages_exact() automatically does
+		 */
+		table = alloc_pages_exact(size, gfp_flags);
+		kmemleak_alloc(table, size, 1, gfp_flags);
+	}
 
 	if (!table)
 		panic("Failed to allocate %s hash table\n", tablename);
