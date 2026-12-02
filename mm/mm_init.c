@@ -2371,7 +2371,7 @@ void *__init alloc_large_system_hash(const char *tablename,
 {
 	unsigned long long max = high_limit;
 	unsigned long log2qty, size;
-	void *table;
+	void *table = NULL;
 	gfp_t gfp_flags;
 	bool virt;
 	bool huge;
@@ -2424,19 +2424,23 @@ void *__init alloc_large_system_hash(const char *tablename,
 			table = memblock_alloc(size, SMP_CACHE_BYTES);
 		else
 			table = memblock_alloc_raw(size, SMP_CACHE_BYTES);
-	} else if (get_order(size) > MAX_PAGE_ORDER || hashdist) {
-		table = vmalloc_huge(size, gfp_flags);
-		virt = true;
-		if (table)
-			huge = is_vm_area_hugepages(table);
 	} else {
-		/*
-		 * If bucketsize is not a power-of-two, we may free
-		 * some pages at the end of hash table which
-		 * alloc_pages_exact() automatically does
-		 */
-		table = alloc_pages_exact(size, gfp_flags);
-		kmemleak_alloc(table, size, 1, gfp_flags);
+		if (get_order(size) <= MAX_PAGE_ORDER && !hashdist) {
+			/*
+			 * If bucketsize is not a power-of-two, we may free
+			 * some pages at the end of hash table which
+			 * alloc_pages_exact() automatically does
+			 */
+			table = alloc_pages_exact(size,
+						  gfp_flags | __GFP_NOWARN);
+			kmemleak_alloc(table, size, 1, gfp_flags);
+		}
+		if (!table) {
+			table = vmalloc_huge(size, gfp_flags);
+			virt = true;
+			if (table)
+				huge = is_vm_area_hugepages(table);
+		}
 	}
 
 	if (!table)
