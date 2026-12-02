@@ -588,8 +588,16 @@ extern void *alloc_large_system_hash(const char *tablename,
 				     unsigned long low_limit,
 				     unsigned long high_limit);
 
+unsigned int large_system_hash_shift(unsigned long bucketsize,
+				     unsigned long numentries,
+				     int scale,
+				     unsigned int min_shift,
+				     unsigned int max_shift,
+				     int flags);
+
 #define HASH_EARLY	0x00000001	/* Allocating during early boot? */
 #define HASH_ZERO	0x00000002	/* Zero allocated hash table */
+#define HASH_ADAPTIVE	0x00000004	/* Scale down on large memory systems */
 
 /* Only NUMA needs hash distribution. 64bit NUMA architectures have
  * sufficient vmalloc space.

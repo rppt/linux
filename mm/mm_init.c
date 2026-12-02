@@ -2354,27 +2354,26 @@ void __init page_alloc_init_late(void)
 #define ADAPT_SCALE_NPAGES	(ADAPT_SCALE_BASE >> PAGE_SHIFT)
 #endif
 
-/*
- * allocate a large system hash table from bootmem
- * - it is assumed that the hash table must contain an exact power-of-2
- *   quantity of entries
- * - limit is the number of hash buckets, not the total allocation size
+/**
+ * large_system_hash_shift - calculate the size of a large system hash table
+ * @bucketsize: size of a hash bucket
+ * @numentries: number of buckets requested on the kernel command line or 0
+ * @scale: when @numentries is 0, use one bucket per 2^@scale bytes of memory
+ * @min_shift: log2 of the minimal number of buckets
+ * @max_shift: log2 of the maximal number of buckets, 0 to limit the table
+ *	       size to 1/16 of the memory
+ * @flags: %HASH_ADAPTIVE to grow the table slower on large memory machines
+ *
+ * Return: log2 of the number of buckets in the hash table.
  */
-void *__init alloc_large_system_hash(const char *tablename,
-				     unsigned long bucketsize,
-				     unsigned long numentries,
-				     int scale,
-				     int flags,
-				     unsigned int *_hash_shift,
-				     unsigned long low_limit,
-				     unsigned long high_limit)
+unsigned int __init large_system_hash_shift(unsigned long bucketsize,
+					    unsigned long numentries,
+					    int scale,
+					    unsigned int min_shift,
+					    unsigned int max_shift,
+					    int flags)
 {
-	unsigned long long max = high_limit;
-	unsigned long log2qty, size;
-	void *table = NULL;
-	gfp_t gfp_flags;
-	bool virt;
-	bool huge;
+	unsigned int shift;
 
 	/* allow the kernel cmdline to have a say */
 	if (!numentries) {
@@ -2382,7 +2381,7 @@ void *__init alloc_large_system_hash(const char *tablename,
 		numentries = round_up(nr_kernel_pages, SZ_1M / PAGE_SIZE);
 
 #if __BITS_PER_LONG > 32
-		if (!high_limit) {
+		if (flags & HASH_ADAPTIVE) {
 			unsigned long adapt;
 
 			for (adapt = ADAPT_SCALE_NPAGES; adapt < numentries;
@@ -2400,21 +2399,47 @@ void *__init alloc_large_system_hash(const char *tablename,
 		if (unlikely((numentries * bucketsize) < PAGE_SIZE))
 			numentries = PAGE_SIZE / bucketsize;
 	}
-	numentries = roundup_pow_of_two(numentries);
+	shift = order_base_2(numentries);
 
 	/* limit allocation size to 1/16 total memory by default */
-	if (max == 0) {
-		max = ((unsigned long long)nr_all_pages << PAGE_SHIFT) >> 4;
-		max = div64_ul(max, bucketsize);
+	if (!max_shift) {
+		u64 max = ((u64)nr_all_pages << PAGE_SHIFT) >> 4;
+
+		max_shift = ilog2(div64_ul(max, bucketsize));
 	}
-	max = min(max, 0x80000000ULL);
+	max_shift = min(max_shift, 31U);
 
-	if (numentries < low_limit)
-		numentries = low_limit;
-	if (numentries > max)
-		numentries = max;
+	shift = max(shift, min_shift);
+	return min(shift, max_shift);
+}
 
-	log2qty = ilog2(numentries);
+/*
+ * allocate a large system hash table from bootmem
+ * - it is assumed that the hash table must contain an exact power-of-2
+ *   quantity of entries
+ * - limit is the number of hash buckets, not the total allocation size
+ */
+void *__init alloc_large_system_hash(const char *tablename,
+				     unsigned long bucketsize,
+				     unsigned long numentries,
+				     int scale,
+				     int flags,
+				     unsigned int *_hash_shift,
+				     unsigned long low_limit,
+				     unsigned long high_limit)
+{
+	unsigned int min_shift = low_limit ? ilog2(low_limit) : 0;
+	unsigned int max_shift = high_limit ? ilog2(high_limit) : 0;
+	unsigned long log2qty, size;
+	void *table = NULL;
+	gfp_t gfp_flags;
+	bool virt;
+	bool huge;
+
+	if (!high_limit)
+		flags |= HASH_ADAPTIVE;
+	log2qty = large_system_hash_shift(bucketsize, numentries, scale,
+					  min_shift, max_shift, flags);
 
 	gfp_flags = (flags & HASH_ZERO) ? GFP_ATOMIC | __GFP_ZERO : GFP_ATOMIC;
 	virt = false;
