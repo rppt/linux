@@ -1863,6 +1863,10 @@ static __init int kho_init(void)
 	if (err)
 		goto err_free_fdt;
 
+	WARN_ON_ONCE(kho_debugfs_blob_add(&kho_out.dbg, "fdt",
+					  kho_out.fdt,
+					  fdt_totalsize(kho_out.fdt), true));
+
 	if (fdt) {
 		kho_in_debugfs_init(&kho_in.dbg, fdt);
 		return 0;
@@ -1886,10 +1890,6 @@ static __init int kho_init(void)
 		     pfn += pageblock_nr_pages)
 			init_cma_reserved_pageblock(pfn_to_page(pfn));
 	}
-
-	WARN_ON_ONCE(kho_debugfs_blob_add(&kho_out.dbg, "fdt",
-					  kho_out.fdt,
-					  fdt_totalsize(kho_out.fdt), true));
 
 	return 0;
 
