@@ -1524,6 +1524,10 @@ void *kho_restore_vmalloc(const struct kho_vmalloc *preservation)
 	area->nr_pages = total_pages;
 	area->pages = pages;
 
+	/* vfree() subtracts NR_VMALLOC for each page */
+	for (unsigned long i = 0; i < total_pages; i++)
+		mod_lruvec_page_state(pages[i], NR_VMALLOC, 1);
+
 	if (vm_flags & VM_ALLOC)
 		kasan_flags |= KASAN_VMALLOC_VM_ALLOC;
 
