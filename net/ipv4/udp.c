@@ -3723,14 +3723,15 @@ static void __init udp_table_init(struct udp_table *table, const char *name)
 
 	slot_size = sizeof(struct udp_hslot) + sizeof(struct udp_hslot_main) +
 		    udp_hash4_slot_size();
-	table->hash = alloc_large_system_hash(name,
-					      slot_size,
-					      uhash_entries,
-					      21, /* one slot per 2 MB */
-					      0,
-					      &table->log,
-					      UDP_HTABLE_SIZE_MIN,
-					      UDP_HTABLE_SIZE_MAX);
+	table->log = large_system_hash_shift(slot_size, uhash_entries,
+					     21, /* one slot per 2 MB */
+					     ilog2(UDP_HTABLE_SIZE_MIN),
+					     ilog2(UDP_HTABLE_SIZE_MAX), 0);
+	table->hash = kvmalloc_array(1UL << table->log, slot_size, GFP_KERNEL);
+	if (!table->hash)
+		panic("%s: failed to allocate hash table\n", name);
+	pr_info("%s hash table entries: %lu (%lu bytes)\n", name,
+		1UL << table->log, (unsigned long)slot_size << table->log);
 	table->mask = (1U << table->log) - 1;
 
 	table->hash2 = (void *)(table->hash + (table->mask + 1));
