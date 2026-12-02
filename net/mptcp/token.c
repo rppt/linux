@@ -451,18 +451,18 @@ void mptcp_token_destroy(struct mptcp_sock *msk)
 
 void __init mptcp_token_init(void)
 {
-	unsigned int shift;
+	unsigned long entries;
 	int i;
 
-	token_hash = alloc_large_system_hash("MPTCP token",
-					     sizeof(struct token_bucket),
-					     0,
-					     20,/* one slot per 1MB of memory */
-					     HASH_ZERO,
-					     &shift,
-					     0,
-					     64 * 1024);
-	token_mask = (1U << shift) - 1;
+	entries = 1UL << large_system_hash_shift(sizeof(struct token_bucket), 0,
+						 20,/* one slot per 1MB of memory */
+						 0, 16, 0);
+	token_hash = kvcalloc(entries, sizeof(struct token_bucket), GFP_KERNEL);
+	if (!token_hash)
+		panic("MPTCP: failed to allocate token hash table\n");
+	pr_info("MPTCP token hash table entries: %lu (%lu bytes)\n",
+		entries, entries * sizeof(struct token_bucket));
+	token_mask = entries - 1;
 	for (i = 0; i < token_mask + 1; ++i) {
 		INIT_HLIST_NULLS_HEAD(&token_hash[i].req_chain, i);
 		INIT_HLIST_NULLS_HEAD(&token_hash[i].msk_chain, i);
