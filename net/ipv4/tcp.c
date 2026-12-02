@@ -5360,31 +5360,36 @@ void __init tcp_init(void)
 	 *
 	 * The methodology is similar to that of the buffer cache.
 	 */
-	tcp_hashinfo.ehash =
-		alloc_large_system_hash("TCP established",
-					sizeof(struct inet_ehash_bucket),
+	shift = large_system_hash_shift(sizeof(struct inet_ehash_bucket),
 					thash_entries,
 					17, /* one slot per 128 KB of memory */
-					0,
-					&shift,
-					0,
-					thash_entries ? 0 : 512 * 1024);
+					0, thash_entries ? 0 : 19, 0);
+	tcp_hashinfo.ehash = kvmalloc_array(1UL << shift,
+					    sizeof(struct inet_ehash_bucket),
+					    GFP_KERNEL);
+	if (!tcp_hashinfo.ehash)
+		panic("TCP: failed to allocate established hash table\n");
+	pr_info("TCP established hash table entries: %lu (%zu bytes)\n",
+		1UL << shift, sizeof(struct inet_ehash_bucket) << shift);
 	tcp_hashinfo.ehash_mask = (1U << shift) - 1;
 	for (i = 0; i <= tcp_hashinfo.ehash_mask; i++)
 		INIT_HLIST_NULLS_HEAD(&tcp_hashinfo.ehash[i].chain, i);
 
 	if (inet_ehash_locks_alloc(&tcp_hashinfo))
 		panic("TCP: failed to alloc ehash_locks");
-	tcp_hashinfo.bhash =
-		alloc_large_system_hash("TCP bind",
-					2 * sizeof(struct inet_bind_hashbucket),
+	shift = large_system_hash_shift(2 * sizeof(struct inet_bind_hashbucket),
 					tcp_hashinfo.ehash_mask + 1,
 					17, /* one slot per 128 KB of memory */
-					0,
-					&tcp_hashinfo.bhash_size,
-					0,
-					64 * 1024);
-	tcp_hashinfo.bhash_size = 1U << tcp_hashinfo.bhash_size;
+					0, 16, 0);
+	tcp_hashinfo.bhash_size = 1U << shift;
+	tcp_hashinfo.bhash = kvmalloc_array(tcp_hashinfo.bhash_size,
+					    2 * sizeof(struct inet_bind_hashbucket),
+					    GFP_KERNEL);
+	if (!tcp_hashinfo.bhash)
+		panic("TCP: failed to allocate bind hash table\n");
+	pr_info("TCP bind hash table entries: %u (%zu bytes)\n",
+		tcp_hashinfo.bhash_size,
+		2 * sizeof(struct inet_bind_hashbucket) << shift);
 	tcp_hashinfo.bhash2 = tcp_hashinfo.bhash + tcp_hashinfo.bhash_size;
 	for (i = 0; i < tcp_hashinfo.bhash_size; i++) {
 		spin_lock_init(&tcp_hashinfo.bhash[i].lock);
