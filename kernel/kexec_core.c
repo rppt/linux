@@ -779,6 +779,10 @@ static int kimage_load_cma_segment(struct kimage *image, int idx)
 		mchunk = min_t(size_t, mbytes, PAGE_SIZE);
 		uchunk = min(ubytes, mchunk);
 
+		/* Zero the trailing part of the page */
+		if (mchunk > uchunk)
+			memset(ptr + uchunk, 0, mchunk - uchunk);
+
 		if (uchunk) {
 			/* For file based kexec, source pages are in kernel memory */
 			if (image->file_mode)
@@ -802,9 +806,6 @@ static int kimage_load_cma_segment(struct kimage *image, int idx)
 
 		cond_resched();
 	}
-
-	/* Clear any remainder */
-	memset(ptr, 0, mbytes);
 
 out:
 	return result;
