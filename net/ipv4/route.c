@@ -3771,20 +3771,21 @@ static const struct rtnl_msg_handler ip_rt_rtnl_msg_handlers[] __initconst = {
 
 int __init ip_rt_init(void)
 {
+	size_t bucketsize = sizeof(*ip_idents) + sizeof(*ip_tstamps);
+	unsigned long entries;
 	void *idents_hash;
-	unsigned int shift;
 	int cpu;
 
 	/* For modern hosts, this will use 2 MB of memory */
-	idents_hash = alloc_large_system_hash("IP idents",
-					      sizeof(*ip_idents) + sizeof(*ip_tstamps),
-					      0,
-					      16, /* one bucket per 64 KB */
-					      HASH_ZERO,
-					      &shift,
-					      2048,
-					      256*1024);
-	ip_idents_mask = (1U << shift) - 1;
+	entries = 1UL << large_system_hash_shift(bucketsize, 0,
+						 16, /* one bucket per 64 KB */
+						 11, 18, 0);
+	idents_hash = kvcalloc(entries, bucketsize, GFP_KERNEL);
+	if (!idents_hash)
+		panic("IP: failed to allocate idents hash table\n");
+	pr_info("IP idents hash table entries: %lu (%lu bytes)\n",
+		entries, entries * bucketsize);
+	ip_idents_mask = entries - 1;
 
 	ip_idents = idents_hash;
 
