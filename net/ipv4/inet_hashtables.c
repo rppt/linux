@@ -1288,20 +1288,19 @@ int inet_hash_connect(struct inet_timewait_death_row *death_row,
 
 void __init inet_hashinfo2_init(struct inet_hashinfo *h, const char *name,
 				unsigned long numentries, int scale,
-				unsigned long low_limit,
-				unsigned long high_limit)
+				unsigned int min_shift, unsigned int max_shift)
 {
-	unsigned int i, shift;
+	unsigned int i;
 
-	h->lhash2 = alloc_large_system_hash(name,
-					    sizeof(*h->lhash2),
-					    numentries,
-					    scale,
-					    0,
-					    &shift,
-					    low_limit,
-					    high_limit);
-	h->lhash2_mask = (1U << shift) - 1;
+	numentries = 1UL << large_system_hash_shift(sizeof(*h->lhash2),
+						    numentries, scale,
+						    min_shift, max_shift, 0);
+	h->lhash2 = kvmalloc_array(numentries, sizeof(*h->lhash2), GFP_KERNEL);
+	if (!h->lhash2)
+		panic("%s: failed to allocate hash table\n", name);
+	pr_info("%s hash table entries: %lu (%lu bytes)\n", name,
+		numentries, numentries * sizeof(*h->lhash2));
+	h->lhash2_mask = numentries - 1;
 
 	for (i = 0; i <= h->lhash2_mask; i++) {
 		spin_lock_init(&h->lhash2[i].lock);

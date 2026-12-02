@@ -300,8 +300,7 @@ void inet_put_port(struct sock *sk);
 
 void inet_hashinfo2_init(struct inet_hashinfo *h, const char *name,
 			 unsigned long numentries, int scale,
-			 unsigned long low_limit,
-			 unsigned long high_limit);
+			 unsigned int min_shift, unsigned int max_shift);
 
 bool inet_ehash_insert(struct sock *sk, struct sock *osk, bool *found_dup_sk);
 bool inet_ehash_nolisten(struct sock *sk, struct sock *osk,
