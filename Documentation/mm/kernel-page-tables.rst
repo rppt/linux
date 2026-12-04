@@ -280,6 +280,10 @@ set_memory_rox() has a generic implementation that calls set_memory_ro() and
 set_memory_x() in turn; PowerPC, s390 and x86 override it with a single-pass
 version.
 
+set_memory_rw_nx() has a generic implementation that calls set_memory_nx() and
+set_memory_rw() in turn; every architecture that selects `ARCH_HAS_SET_MEMORY`
+overrides it with a single-pass version.
+
 Several architectures define additional APIs. Some of those may have identical
 semantics but different names. For example, making a mapping present or not
 present is spelled differently: set_memory_p() and set_memory_np() on x86 and
@@ -354,7 +358,6 @@ riscv
 -----
 
 * Implements both APIs only when the MMU is enabled.
-* Provides set_memory_rw_nx().
 * The `set_memory()` functions accept any mapped kernel address, including the
   direct map, but a vmalloc range must have the `pages` array of its VM area
   populated, which rules out vmap() and ioremap() mappings.
@@ -368,9 +371,8 @@ riscv
 s390
 ----
 
-* Provides set_memory_4k(), set_memory_rwnx() and the
-  `__set_memory_*(start, end)` variants that take a range rather than a page
-  count.
+* Provides set_memory_4k() and the `__set_memory_*(start, end)` variants that
+  take a range rather than a page count.
 * The `set_memory()` functions accept any mapped kernel address, including the
   direct map.
 * Skips the update of the executable bit when the hardware has no support for
