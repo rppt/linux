@@ -236,6 +236,13 @@ int set_memory_nx(unsigned long addr, int numpages)
 					__pgprot(PTE_MAYBE_GP));
 }
 
+int set_memory_rw_nx(unsigned long addr, int numpages)
+{
+	return change_memory_common(addr, numpages,
+					__pgprot(PTE_WRITE | PTE_PXN),
+					__pgprot(PTE_RDONLY | PTE_MAYBE_GP));
+}
+
 int set_memory_x(unsigned long addr, int numpages)
 {
 	return change_memory_common(addr, numpages,
