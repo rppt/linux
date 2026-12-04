@@ -2395,6 +2395,16 @@ int set_memory_rw(unsigned long addr, int numpages)
 	return change_page_attr_set(&addr, numpages, __pgprot(_PAGE_RW), 0);
 }
 
+int set_memory_rw_nx(unsigned long addr, int numpages)
+{
+	pgprot_t set = __pgprot(_PAGE_RW);
+
+	if (__supported_pte_mask & _PAGE_NX)
+		set.pgprot |= _PAGE_NX;
+
+	return change_page_attr_set(&addr, numpages, set, 0);
+}
+
 int set_memory_np(unsigned long addr, int numpages)
 {
 	return change_page_attr_clear(&addr, numpages, __pgprot(_PAGE_PRESENT), 0);
