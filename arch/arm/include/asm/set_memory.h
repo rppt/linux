@@ -15,6 +15,9 @@ int set_memory_valid(unsigned long addr, int numpages, int enable);
 
 #define set_memory_rox set_memory_rox
 int set_memory_rox(unsigned long addr, int numpages);
+
+#define set_memory_rw_nx set_memory_rw_nx
+int set_memory_rw_nx(unsigned long addr, int numpages);
 #else
 static inline int set_memory_ro(unsigned long addr, int numpages) { return 0; }
 static inline int set_memory_rw(unsigned long addr, int numpages) { return 0; }
