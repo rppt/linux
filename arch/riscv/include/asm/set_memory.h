@@ -10,6 +10,8 @@
 /*
  * Functions to change memory attributes.
  */
+#define set_memory_rw_nx set_memory_rw_nx
+
 #ifdef CONFIG_MMU
 int set_memory_ro(unsigned long addr, int numpages);
 int set_memory_rw(unsigned long addr, int numpages);

@@ -100,6 +100,29 @@ static inline int set_memory_rox(unsigned long addr, int numpages)
 }
 #endif
 
+#ifndef set_memory_rw_nx
+/**
+ * set_memory_rw_nx - make a kernel mapping writable and non-executable
+ * @addr: page aligned start of the kernel virtual address range
+ * @numpages: number of pages in the range
+ *
+ * The range never becomes writable while it is still executable.
+ * A failure may leave the range non-executable but not writable.
+ *
+ * Flushes the TLB for the range.
+ *
+ * Return: 0 on success, negative error code on failure.
+ */
+static inline int set_memory_rw_nx(unsigned long addr, int numpages)
+{
+	int ret = set_memory_nx(addr, numpages);
+
+	if (ret)
+		return ret;
+	return set_memory_rw(addr, numpages);
+}
+#endif
+
 #ifndef CONFIG_ARCH_HAS_SET_DIRECT_MAP
 /**
  * set_direct_map_invalid_noflush - remove pages from the direct map

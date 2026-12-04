@@ -27,6 +27,7 @@ enum {
 int __set_memory(unsigned long addr, unsigned long numpages, unsigned long flags);
 
 #define set_memory_rox set_memory_rox
+#define set_memory_rw_nx set_memory_rw_nx
 
 /*
  * Generate two variants of each set_memory() function:
