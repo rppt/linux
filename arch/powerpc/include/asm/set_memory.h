@@ -9,6 +9,7 @@
 #define SET_MEMORY_NP	4	/* Set memory non present */
 #define SET_MEMORY_P	5	/* Set memory present */
 #define SET_MEMORY_ROX	6
+#define SET_MEMORY_RW_NX 7
 
 int change_memory_attr(unsigned long addr, int numpages, long action);
 
@@ -47,5 +48,11 @@ static inline int __must_check set_memory_rox(unsigned long addr, int numpages)
 	return change_memory_attr(addr, numpages, SET_MEMORY_ROX);
 }
 #define set_memory_rox set_memory_rox
+
+static inline int __must_check set_memory_rw_nx(unsigned long addr, int numpages)
+{
+	return change_memory_attr(addr, numpages, SET_MEMORY_RW_NX);
+}
+#define set_memory_rw_nx set_memory_rw_nx
 
 #endif
