@@ -189,8 +189,8 @@ static int change_memory_common(unsigned long addr, int numpages,
 	 * If we are manipulating read-only permissions, apply the same
 	 * change to the linear mapping of the pages that back this VM area.
 	 */
-	if (rodata_full && (pgprot_val(set_mask) == PTE_RDONLY ||
-			    pgprot_val(clear_mask) == PTE_RDONLY)) {
+	if (rodata_full && ((pgprot_val(set_mask) & PTE_RDONLY) ||
+			    (pgprot_val(clear_mask) & PTE_RDONLY))) {
 		unsigned long idx = ((unsigned long)kasan_reset_tag((void *)start) -
 				     (unsigned long)kasan_reset_tag(area->addr))
 				    >> PAGE_SHIFT;
@@ -230,6 +230,13 @@ int set_memory_nx(unsigned long addr, int numpages)
 	return change_memory_common(addr, numpages,
 					__pgprot(PTE_PXN),
 					__pgprot(PTE_MAYBE_GP));
+}
+
+int set_memory_rw_nx(unsigned long addr, int numpages)
+{
+	return change_memory_common(addr, numpages,
+					__pgprot(PTE_WRITE | PTE_PXN),
+					__pgprot(PTE_RDONLY | PTE_MAYBE_GP));
 }
 
 int set_memory_x(unsigned long addr, int numpages)
