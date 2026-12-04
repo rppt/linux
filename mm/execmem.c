@@ -118,13 +118,8 @@ static int execmem_force_rw(void *ptr, size_t size)
 {
 	unsigned int nr = PAGE_ALIGN(size) >> PAGE_SHIFT;
 	unsigned long addr = (unsigned long)ptr;
-	int ret;
 
-	ret = set_memory_nx(addr, nr);
-	if (ret)
-		return ret;
-
-	return set_memory_rw(addr, nr);
+	return set_memory_rw_nx(addr, nr);
 }
 
 int execmem_restore_rox(void *ptr, size_t size)
