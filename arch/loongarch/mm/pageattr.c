@@ -158,6 +158,15 @@ int set_memory_rw(unsigned long addr, int numpages)
 	return __set_memory(addr, numpages, __pgprot(_PAGE_WRITE | _PAGE_DIRTY), __pgprot(0));
 }
 
+int set_memory_rox(unsigned long addr, int numpages)
+{
+	if (addr < vm_map_base)
+		return 0;
+
+	return __set_memory(addr, numpages, __pgprot(0),
+			    __pgprot(_PAGE_WRITE | _PAGE_DIRTY | _PAGE_NO_EXEC));
+}
+
 bool kernel_page_present(struct page *page)
 {
 	pgd_t *pgd;
