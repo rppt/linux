@@ -369,6 +369,12 @@ int set_memory_x(unsigned long addr, int numpages)
 	return __set_memory(addr, numpages, __pgprot(_PAGE_EXEC), __pgprot(0));
 }
 
+int set_memory_rox(unsigned long addr, int numpages)
+{
+	return __set_memory(addr, numpages, __pgprot(_PAGE_READ | _PAGE_EXEC),
+			    __pgprot(_PAGE_WRITE));
+}
+
 int set_memory_nx(unsigned long addr, int numpages)
 {
 	return __set_memory(addr, numpages, __pgprot(0), __pgprot(_PAGE_EXEC));
