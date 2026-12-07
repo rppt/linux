@@ -153,6 +153,7 @@ static int change_memory_common(unsigned long addr, int numpages,
 	unsigned long start = addr;
 	unsigned long size = PAGE_SIZE * numpages;
 	unsigned long end = start + size;
+	pgprot_t lm_set, lm_clear;
 	struct vm_struct *area;
 	int ret;
 
@@ -188,15 +189,18 @@ static int change_memory_common(unsigned long addr, int numpages,
 	/*
 	 * If we are manipulating read-only permissions, apply the same
 	 * change to the linear mapping of the pages that back this VM area.
+	 * Leave the execute permissions alone, the linear mapping is never
+	 * executable.
 	 */
-	if (rodata_full && (pgprot_val(set_mask) == PTE_RDONLY ||
-			    pgprot_val(clear_mask) == PTE_RDONLY)) {
+	lm_set = __pgprot(pgprot_val(set_mask) & (PTE_RDONLY | PTE_WRITE));
+	lm_clear = __pgprot(pgprot_val(clear_mask) & (PTE_RDONLY | PTE_WRITE));
+	if (rodata_full && (pgprot_val(lm_set) || pgprot_val(lm_clear))) {
 		unsigned long idx = ((unsigned long)kasan_reset_tag((void *)start) -
 				     (unsigned long)kasan_reset_tag(area->addr))
 				    >> PAGE_SHIFT;
 		for (; numpages; idx++, numpages--) {
 			ret = __change_memory_common((u64)page_address(area->pages[idx]),
-						     PAGE_SIZE, set_mask, clear_mask);
+						     PAGE_SIZE, lm_set, lm_clear);
 			if (ret)
 				return ret;
 		}
@@ -237,6 +241,13 @@ int set_memory_x(unsigned long addr, int numpages)
 	return change_memory_common(addr, numpages,
 					__pgprot(PTE_MAYBE_GP),
 					__pgprot(PTE_PXN));
+}
+
+int set_memory_rox(unsigned long addr, int numpages)
+{
+	return change_memory_common(addr, numpages,
+					__pgprot(PTE_RDONLY | PTE_MAYBE_GP),
+					__pgprot(PTE_WRITE | PTE_PXN));
 }
 
 int set_memory_valid(unsigned long addr, int numpages, int enable)
