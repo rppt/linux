@@ -534,12 +534,18 @@ TEST_F(liveupdate_device, preserve_many_files)
 #define LUO_NR_BELOW_SESSION_BASE	(LIVEUPDATE_CMD_SESSION_BASE - 1)
 #define LUO_NR_MAX			_IOC_NRMASK
 
+/* Hmm, it's another driver's command, but with a familiar number! */
+#define LUO_FOREIGN_CMD(nr)		_IO('T', (nr))
+
 /*
  * Test Case: Unknown IOCTL Numbers
  *
  * Verifies that command numbers outside the ioctl tables of /dev/liveupdate
  * and of a session fd fail with ENOTTY, not EINVAL, which is reserved for a
- * known command with a bad argument.
+ * known command with a bad argument. Also verifies that a command whose
+ * number is in the table, but whose type is not LUO's, fails with ENOTTY
+ * even when its argument cannot be read, while a known command with the
+ * same argument still fails with EFAULT.
  */
 TEST_F(liveupdate_device, unknown_ioctl_number)
 {
@@ -566,6 +572,15 @@ TEST_F(liveupdate_device, unknown_ioctl_number)
 	EXPECT_LT(ioctl(session_fd, _IO(LIVEUPDATE_IOCTL_TYPE, LUO_NR_MAX),
 			buf), 0);
 	EXPECT_EQ(errno, ENOTTY);
+
+	EXPECT_LT(ioctl(self->fd1,
+			LUO_FOREIGN_CMD(LIVEUPDATE_CMD_CREATE_SESSION), NULL), 0);
+	EXPECT_EQ(errno, ENOTTY);
+	EXPECT_LT(ioctl(session_fd,
+			LUO_FOREIGN_CMD(LIVEUPDATE_CMD_SESSION_PRESERVE_FD), NULL), 0);
+	EXPECT_EQ(errno, ENOTTY);
+	EXPECT_LT(ioctl(session_fd, LIVEUPDATE_SESSION_GET_NAME, NULL), 0);
+	EXPECT_EQ(errno, EFAULT);
 
 	ASSERT_EQ(close(session_fd), 0);
 }
