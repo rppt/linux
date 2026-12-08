@@ -50,8 +50,7 @@ struct cpa_data {
 	unsigned int	flags;
 	unsigned int	force_split		: 1,
 			force_static_prot	: 1,
-			force_flush_all		: 1,
-			init_mm_read_locked	: 1;
+			force_flush_all		: 1;
 	struct page	**pages;
 };
 
@@ -452,10 +451,8 @@ static void __cpa_collapse_large_pages(struct cpa_data *cpa)
 static void cpa_collapse_large_pages(struct cpa_data *cpa)
 {
 	/*
-	 * Take the mmap write lock on init_mm to:
-	 * - Avoid a use-after-free if raced by ptdump (which takes its own
-	 *   write lock on init_mm).
-	 * - Serialise concurrent CPA walkers.
+	 * Take the mmap write lock on init_mm to avoid a use-after-free if
+	 * raced by ptdump (which takes its own write lock on init_mm).
 	 */
 	scoped_guard(mmap_write_lock, &init_mm)
 		__cpa_collapse_large_pages(cpa);
@@ -1242,11 +1239,7 @@ static int split_large_page(struct cpa_data *cpa, pte_t *kpte,
 	pte_t *pte;
 
 	spin_unlock(&cpa_lock);
-	if (cpa->init_mm_read_locked)
-		mmap_read_unlock(&init_mm);
 	pte = pte_alloc_one_kernel(&init_mm);
-	if (cpa->init_mm_read_locked)
-		mmap_read_lock(&init_mm);
 	spin_lock(&cpa_lock);
 	if (!pte)
 		return -ENOMEM;
@@ -2134,11 +2127,7 @@ static int change_page_attr_set_clr(unsigned long *addr, int numpages,
 	cpa.curpage = 0;
 	cpa.force_split = force_split;
 
-	/* Avoid race with concurrent CPA collapse. */
-	cpa.init_mm_read_locked = true;
-	scoped_guard(mmap_read_lock, &init_mm)
-		ret = __change_page_attr_set_clr(&cpa, 1);
-	cpa.init_mm_read_locked = false;
+	ret = __change_page_attr_set_clr(&cpa, 1);
 
 	/*
 	 * Check whether we really changed something:
