@@ -277,8 +277,8 @@ may run on hardware without an execute permission bit, like x86 and s390,
 silently skip the update of the executable bit.
 
 set_memory_rox() has a generic implementation that calls set_memory_ro() and
-set_memory_x() in turn; PowerPC, s390 and x86 override it with a single-pass
-version.
+set_memory_x() in turn; every architecture that selects `ARCH_HAS_SET_MEMORY`
+overrides it with a single-pass version.
 
 Several architectures define additional APIs. Some of those may have identical
 semantics but different names. For example, making a mapping present or not
