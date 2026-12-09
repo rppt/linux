@@ -749,7 +749,6 @@ static __always_inline ssize_t mfill_atomic_hugetlb(
 	pte_t *dst_pte;
 	unsigned long src_addr, dst_addr;
 	long copied;
-	struct folio *folio;
 	unsigned long vma_hpagesize;
 	pgoff_t idx;
 	u32 hash;
@@ -770,7 +769,6 @@ static __always_inline ssize_t mfill_atomic_hugetlb(
 	src_addr = src_start;
 	dst_addr = dst_start;
 	copied = 0;
-	folio = NULL;
 	vma_hpagesize = vma_kernel_pagesize(dst_vma);
 
 	/*
@@ -850,7 +848,7 @@ retry:
 		}
 
 		err = hugetlb_mfill_atomic_pte(dst_pte, dst_vma, dst_addr,
-					       src_addr, flags, &folio);
+					       src_addr, flags);
 
 		hugetlb_vma_unlock_read(dst_vma);
 		mutex_unlock(&hugetlb_fault_mutex_table[hash]);
@@ -860,19 +858,16 @@ retry:
 		if (unlikely(err == -ENOENT)) {
 			up_read(&ctx->map_changing_lock);
 			uffd_mfill_unlock(dst_vma);
-			VM_WARN_ON_ONCE(!folio);
 
-			err = copy_folio_from_user(folio,
-						   (const void __user *)src_addr, true);
-			if (unlikely(err)) {
+			if (fault_in_readable((const char __user *)src_addr,
+					      vma_hpagesize)) {
 				err = -EFAULT;
 				goto out;
 			}
 
 			dst_vma = NULL;
 			goto retry;
-		} else
-			VM_WARN_ON_ONCE(folio);
+		}
 
 		if (!err) {
 			dst_addr += vma_hpagesize;
@@ -891,8 +886,6 @@ out_unlock:
 out_unlock_vma:
 	uffd_mfill_unlock(dst_vma);
 out:
-	if (folio)
-		folio_put(folio);
 	VM_WARN_ON_ONCE(copied < 0);
 	VM_WARN_ON_ONCE(err > 0);
 	VM_WARN_ON_ONCE(!copied && !err);
