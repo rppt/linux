@@ -652,8 +652,6 @@ phys_pud_init(pud_t *pud_page, unsigned long paddr, unsigned long paddr_end,
 			 * attributes.
 			 */
 			if (page_size_mask & (1 << PG_LEVEL_1G)) {
-				if (!after_bootmem)
-					pages++;
 				paddr_last = paddr_next;
 				continue;
 			}
