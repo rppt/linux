@@ -10,6 +10,7 @@
  *  based on i386 version
  *    Copyright (C) 2001 Rusty Russell.
  */
+#include <linux/text-patching.h>
 #include <linux/module.h>
 #include <linux/elf.h>
 #include <linux/vmalloc.h>
@@ -27,7 +28,6 @@
 #include <asm/nospec-branch.h>
 #include <asm/facility.h>
 #include <asm/ftrace.lds.h>
-#include <asm/set_memory.h>
 #include <asm/setup.h>
 #include <asm/asm-offsets.h>
 
@@ -462,6 +462,7 @@ int apply_relocate_add(Elf_Shdr *sechdrs, const char *strtab,
 	if (!early)
 		write = s390_kernel_write;
 
+	guard(mutex)(&text_mutex);
 	return __apply_relocate_add(sechdrs, strtab, symindex, relsec, me,
 				    write);
 }
@@ -471,15 +472,14 @@ static int module_alloc_ftrace_hotpatch_trampolines(struct module *me,
 						    const Elf_Shdr *s)
 {
 	char *start, *end;
-	int numpages;
 	size_t size;
 
 	size = FTRACE_HOTPATCH_TRAMPOLINES_SIZE(s->sh_size);
-	numpages = DIV_ROUND_UP(size, PAGE_SIZE);
-	start = execmem_alloc(EXECMEM_FTRACE, numpages * PAGE_SIZE);
+	if (!size)
+		return 0;
+	start = execmem_alloc(EXECMEM_FTRACE, PAGE_ALIGN(size));
 	if (!start)
 		return -ENOMEM;
-	set_memory_rox((unsigned long)start, numpages);
 	end = start + size;
 
 	me->arch.trampolines_start = (struct ftrace_hotpatch_trampoline *)start;
