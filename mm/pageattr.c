@@ -3,10 +3,20 @@
  * Generic set_memory_*() and set_direct_map_*(): changes of the permissions
  * and of the validity of kernel mappings.
  *
- * A request walks the kernel page tables over its range. A leaf the range
- * covers fully is changed in place, so mappings stay as large as they are.
- * A leaf the range covers in part is split first, unless it already has the
- * requested permissions.
+ * A request walks the kernel page tables over its range twice, under one
+ * hold of cpa_lock:
+ *
+ * The first walk splits every leaf that the range covers in part, unless it
+ * already has the requested permissions. It may fail, but it changes no
+ * permissions, and the splits it leaves behind are harmless.
+ *
+ * The second walk updates the leaves, each of them fully covered by the
+ * range. Large leaves are updated in place. It can't fail.
+ *
+ * So a request changes either all of its range or nothing.
+ *
+ * A hole fails the request before anything changes: callers change memory
+ * that they own, and it has no holes.
  */
 #include <linux/mm.h>
 #include <linux/mutex.h>
@@ -35,7 +45,10 @@ struct cpa_data {
 	unsigned long			end;
 };
 
-/* Serializes the requests: they split and update the same leaves */
+/*
+ * Serializes the requests, so that no request changes the leaves of
+ * another between its two walks.
+ */
 static DEFINE_MUTEX(cpa_lock);
 
 /*
@@ -184,7 +197,7 @@ static void update_leaf(const struct cpa_data *cpa, struct cpa_leaf *leaf)
 	flush_info_update(cpa, leaf);
 }
 
-static int walk_range(const struct cpa_data *cpa)
+static int split_range(const struct cpa_data *cpa)
 {
 	unsigned long addr = cpa->start;
 	struct cpa_leaf leaf;
@@ -202,11 +215,27 @@ static int walk_range(const struct cpa_data *cpa)
 			continue;
 		}
 
-		update_leaf(cpa, &leaf);
 		addr = leaf.addr + leaf.size;
 	}
 
 	return 0;
+}
+
+static void update_range(const struct cpa_data *cpa)
+{
+	unsigned long addr = cpa->start;
+	struct cpa_leaf leaf;
+
+	while (addr < cpa->end) {
+		/* the split walk failed on holes */
+		if (!cpa_lookup_leaf(addr, &leaf)) {
+			VM_WARN_ON_ONCE(1);
+			return;
+		}
+
+		update_leaf(cpa, &leaf);
+		addr = leaf.addr + leaf.size;
+	}
 }
 
 void cpa_flush_tlb_kernel_range(const struct cpa_flush_info *flush)
@@ -236,7 +265,9 @@ static int change_page_attr(const struct cpa_request *req)
 	might_sleep();
 
 	mutex_lock(&cpa_lock);
-	ret = walk_range(&cpa);
+	ret = split_range(&cpa);
+	if (!ret)
+		update_range(&cpa);
 	if (flush.start < flush.end || flush.splits)
 		arch_cpa_flush(&flush);
 	mutex_unlock(&cpa_lock);
