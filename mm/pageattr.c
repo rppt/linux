@@ -3,10 +3,18 @@
  * Generic set_memory_*() and set_direct_map_*(): changes of the permissions
  * and of the validity of kernel mappings.
  *
- * A request walks the kernel page tables over its range. A leaf the range
- * covers fully is changed in place, so mappings stay as large as they are.
- * A leaf the range covers in part is split first, unless it already has the
- * requested permissions.
+ * A request walks the kernel page tables over its range twice, under one
+ * hold of cpa_lock:
+ *
+ * The first walk splits every leaf that the range covers in part, unless it
+ * already has the requested permissions. It may fail, but it changes no
+ * permissions, and the splits it leaves behind are harmless.
+ *
+ * The second walk updates the leaves, each of them fully covered by the
+ * range. Large leaves are updated in place. It fails only when the page
+ * tables aren't what the first walk left behind.
+ *
+ * So a request changes either all of its range or nothing.
  */
 #include <linux/mm.h>
 #include <linux/mutex.h>
@@ -27,13 +35,20 @@ struct cpa_request {
 	unsigned int		flags;
 };
 
+/* Request state */
+#define CPA_ST_SPLIT		BIT(0)	/* the first walk: split the leaves */
+
 /* What the core keeps while it walks a request */
 struct cpa_state {
 	const struct cpa_request	*req;
+	unsigned int			flags;
 	struct cpa_flush_info		flush;
 };
 
-/* Serializes the requests: they split and update the same leaves */
+/*
+ * Serializes the requests, so that no request changes the leaves of
+ * another between its two walks.
+ */
 static DEFINE_MUTEX(cpa_lock);
 
 /*
@@ -213,11 +228,10 @@ static int walk_range(struct cpa_state *st, unsigned long addr,
 		if (!cpa_lookup_leaf(addr, &leaf))
 			return -EFAULT;
 
-		ret = split_leaf(st, &leaf, addr, end);
-		if (ret)
-			return ret;
-
-		ret = update_leaf(st, &leaf, addr, end);
+		if (st->flags & CPA_ST_SPLIT)
+			ret = split_leaf(st, &leaf, addr, end);
+		else
+			ret = update_leaf(st, &leaf, addr, end);
 		if (ret)
 			return ret;
 
@@ -252,7 +266,14 @@ static int change_page_attr(const struct cpa_request *req)
 	might_sleep();
 
 	mutex_lock(&cpa_lock);
+	st.flags |= CPA_ST_SPLIT;
 	ret = walk_range(&st, start, end);
+	if (!ret) {
+		st.flags &= ~CPA_ST_SPLIT;
+		ret = walk_range(&st, start, end);
+		/* the first walk left nothing that can fail */
+		WARN_ON_ONCE(ret);
+	}
 	if (flush->start < flush->end || flush->splits)
 		arch_cpa_flush(flush);
 	mutex_unlock(&cpa_lock);
