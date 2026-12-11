@@ -91,10 +91,24 @@ int set_memory_nx(unsigned long addr, int numpages)
 					__pgprot(0));
 }
 
+int set_memory_rw_nx(unsigned long addr, int numpages)
+{
+	return change_memory_common(addr, numpages,
+					__pgprot(L_PTE_XN),
+					__pgprot(L_PTE_RDONLY));
+}
+
 int set_memory_x(unsigned long addr, int numpages)
 {
 	return change_memory_common(addr, numpages,
 					__pgprot(0),
+					__pgprot(L_PTE_XN));
+}
+
+int set_memory_rox(unsigned long addr, int numpages)
+{
+	return change_memory_common(addr, numpages,
+					__pgprot(L_PTE_RDONLY),
 					__pgprot(L_PTE_XN));
 }
 
