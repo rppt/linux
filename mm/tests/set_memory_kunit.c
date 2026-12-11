@@ -224,6 +224,33 @@ static void zero_numpages(struct kunit *test)
 	__free_page(page);
 }
 
+/* A hole in a vmalloc range fails the request before anything changes */
+static void vmalloc_hole(struct kunit *test)
+{
+	void *addr = test_vmalloc(test, 3);
+	unsigned long start = (unsigned long)addr;
+	bool aliases = direct_map_changeable();
+	struct page *pages[3];
+	int ret, warns, i;
+
+	for (i = 0; i < 3; i++)
+		pages[i] = vmalloc_to_page(addr + i * PAGE_SIZE);
+	vunmap_range(start + PAGE_SIZE, start + 2 * PAGE_SIZE);
+
+	kunit_warning_suppress(test) {
+		ret = set_memory_ro(start, 3);
+		warns = KUNIT_SUPPRESSED_WARNING_COUNT();
+	}
+	KUNIT_EXPECT_EQ(test, warns, 0);
+	KUNIT_EXPECT_EQ(test, ret, -EFAULT);
+
+	KUNIT_EXPECT_TRUE(test, probe_write(addr));
+	KUNIT_EXPECT_TRUE(test, probe_write(addr + 2 * PAGE_SIZE));
+	for (i = 0; aliases && i < 3; i++)
+		KUNIT_EXPECT_TRUE_MSG(test, probe_write(page_address(pages[i])),
+				      "alias of page %d", i);
+}
+
 /*
  * A two page vmap() area whose direct map aliases are in two different
  * PMD-sized blocks, next to pages that the request must not touch.
@@ -643,6 +670,7 @@ static struct kunit_case set_memory_test_cases[] = {
 	KUNIT_CASE(vmalloc_ro_x_nx_rw),
 	KUNIT_CASE(vmalloc_rox_rw_nx),
 	KUNIT_CASE(zero_numpages),
+	KUNIT_CASE(vmalloc_hole),
 	KUNIT_CASE(vmap_alias_straddle),
 	KUNIT_CASE(direct_map_pmd_ro),
 	KUNIT_CASE(direct_map_pmd_invalid),
