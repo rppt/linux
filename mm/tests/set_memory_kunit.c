@@ -6,6 +6,7 @@
  * direct map aliases of that range, and it must not WARN. A request that
  * fails must leave everything unchanged.
  */
+#include <kunit/static_stub.h>
 #include <kunit/test.h>
 #include <linux/gfp.h>
 #include <linux/mm.h>
@@ -16,6 +17,9 @@
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
 #include <asm/tlbflush.h>
+#ifdef CONFIG_GENERIC_PAGEATTR
+#include <linux/pageattr.h>
+#endif
 
 #define NR_VMALLOC_PAGES	16
 #define NR_RANDOM_RANGES	32
@@ -251,6 +255,65 @@ static void vmalloc_hole(struct kunit *test)
 				      "alias of page %d", i);
 }
 
+/* Blocks of memory owned by a test case */
+
+struct direct_map_op;
+
+struct direct_map_block {
+	struct page *page;
+	unsigned long nr;
+	unsigned int order;
+	bool contig;
+	const struct direct_map_op *op;
+	bool dirty;
+};
+
+static struct page *direct_map_alloc_one(struct direct_map_block *blk)
+{
+#ifdef CONFIG_CONTIG_ALLOC
+	if (blk->contig)
+		return alloc_contig_pages(blk->nr, GFP_KERNEL | __GFP_NOWARN,
+					  numa_node_id(), NULL);
+#endif
+	return alloc_pages(GFP_KERNEL | __GFP_NOWARN, blk->order);
+}
+
+static void direct_map_free_one(struct direct_map_block *blk, struct page *page)
+{
+#ifdef CONFIG_CONTIG_ALLOC
+	if (blk->contig) {
+		free_contig_range(page_to_pfn(page), blk->nr);
+		return;
+	}
+#endif
+	__free_pages(page, blk->order);
+}
+
+/*
+ * Prefer a block that is still mapped with a large leaf, so that the
+ * requests have to split it: blocks freed by earlier cases come back split.
+ */
+static void direct_map_pick_block(struct direct_map_block *blk)
+{
+	struct page *tried[NR_BLOCK_TRIES];
+	unsigned int i, n;
+
+	for (n = 0; n < NR_BLOCK_TRIES; n++) {
+		tried[n] = direct_map_alloc_one(blk);
+		if (!tried[n])
+			break;
+		if (leaf_size((unsigned long)page_address(tried[n])) > PAGE_SIZE) {
+			blk->page = tried[n++];
+			break;
+		}
+	}
+	if (!blk->page && n)
+		blk->page = tried[0];
+	for (i = 0; i < n; i++)
+		if (tried[i] != blk->page)
+			direct_map_free_one(blk, tried[i]);
+}
+
 /*
  * A two page vmap() area whose direct map aliases are in two different
  * PMD-sized blocks, next to pages that the request must not touch.
@@ -281,16 +344,12 @@ static void straddle_free(void *arg)
 	}
 }
 
-static void vmap_alias_straddle(struct kunit *test)
+static struct straddle *straddle_alloc(struct kunit *test)
 {
-	static const struct perm_step steps[] = {
-		{ "set_memory_ro", set_memory_ro, false },
-		{ "set_memory_rw", set_memory_rw, true },
-	};
 	struct straddle *s;
 	struct page **pages;
 	unsigned long nr;
-	void *left, *right;
+	int i;
 
 	if (!direct_map_changeable())
 		kunit_skip(test, "the direct map can't be changed");
@@ -303,14 +362,15 @@ static void vmap_alias_straddle(struct kunit *test)
 	nr = 1UL << s->order;
 
 	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test, straddle_free, s), 0);
-	s->blocks[0] = alloc_pages(GFP_KERNEL | __GFP_NOWARN, s->order);
-	if (!s->blocks[0])
-		kunit_skip(test, "can't allocate a PMD-sized block");
-	split_page(s->blocks[0], s->order);
-	s->blocks[1] = alloc_pages(GFP_KERNEL | __GFP_NOWARN, s->order);
-	if (!s->blocks[1])
-		kunit_skip(test, "can't allocate a PMD-sized block");
-	split_page(s->blocks[1], s->order);
+	for (i = 0; i < 2; i++) {
+		struct direct_map_block blk = { .order = s->order, .nr = nr };
+
+		direct_map_pick_block(&blk);
+		if (!blk.page)
+			kunit_skip(test, "can't allocate a PMD-sized block");
+		split_page(blk.page, s->order);
+		s->blocks[i] = blk.page;
+	}
 
 	pages = kvmalloc_array(2, sizeof(*pages), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, pages);
@@ -321,11 +381,32 @@ static void vmap_alias_straddle(struct kunit *test)
 		kvfree(pages);
 	KUNIT_ASSERT_NOT_NULL(test, s->addr);
 
-	left = page_address(s->blocks[0] + nr - 2);
-	right = page_address(s->blocks[1] + 1);
+	return s;
+}
+
+static void straddle_aliases(struct straddle *s, unsigned long *alias)
+{
+	unsigned long nr = 1UL << s->order;
+
+	alias[0] = (unsigned long)page_address(s->blocks[0] + nr - 1);
+	alias[1] = (unsigned long)page_address(s->blocks[1]);
+}
+
+static void vmap_alias_straddle(struct kunit *test)
+{
+	static const struct perm_step steps[] = {
+		{ "set_memory_ro", set_memory_ro, false },
+		{ "set_memory_rw", set_memory_rw, true },
+	};
+	struct straddle *s = straddle_alloc(test);
+	unsigned long alias[2];
+	void *left, *right;
+
+	straddle_aliases(s, alias);
+	left = (void *)alias[0] - PAGE_SIZE;
+	right = (void *)alias[1] + PAGE_SIZE;
 	kunit_info(test, "alias leaves: %lu and %lu\n",
-		   leaf_size((unsigned long)page_address(pages[0])),
-		   leaf_size((unsigned long)page_address(pages[1])));
+		   leaf_size(alias[0]), leaf_size(alias[1]));
 
 	run_steps(test, s->addr, 2, 0, 2, steps, 1);
 	KUNIT_EXPECT_TRUE(test, probe_write(left));
@@ -334,6 +415,58 @@ static void vmap_alias_straddle(struct kunit *test)
 	KUNIT_EXPECT_TRUE(test, probe_write(left));
 	KUNIT_EXPECT_TRUE(test, probe_write(right));
 }
+
+#ifdef CONFIG_GENERIC_PAGEATTR
+static unsigned int nr_tables;
+
+/* The first table allocation succeeds, the others fail */
+static void *second_table_fails(enum pgtable_level level, unsigned long addr)
+{
+	struct kunit *test = kunit_get_current_test();
+	void *table;
+
+	if (nr_tables++)
+		return NULL;
+
+	kunit_deactivate_static_stub(test, cpa_alloc_pgtable);
+	table = cpa_alloc_pgtable(level, addr);
+	kunit_activate_static_stub(test, cpa_alloc_pgtable, second_table_fails);
+	return table;
+}
+
+/*
+ * A request that fails to split a leaf changes nothing, even after it has
+ * split another one.
+ */
+static void split_failure(struct kunit *test)
+{
+	struct straddle *s = straddle_alloc(test);
+	unsigned long alias[2];
+	int ret, warns;
+
+	straddle_aliases(s, alias);
+	if (leaf_size(alias[0]) == PAGE_SIZE || leaf_size(alias[1]) == PAGE_SIZE)
+		kunit_skip(test, "an alias is already mapped with PTEs");
+
+	nr_tables = 0;
+	kunit_activate_static_stub(test, cpa_alloc_pgtable, second_table_fails);
+	kunit_warning_suppress(test) {
+		ret = set_memory_ro((unsigned long)s->addr, 2);
+		warns = KUNIT_SUPPRESSED_WARNING_COUNT();
+	}
+	kunit_deactivate_static_stub(test, cpa_alloc_pgtable);
+
+	KUNIT_EXPECT_EQ(test, warns, 0);
+	KUNIT_EXPECT_EQ(test, ret, -ENOMEM);
+	KUNIT_EXPECT_GE(test, nr_tables, 2);
+	check_area(test, "failed split", s->addr, 2, 0, 0, true);
+}
+#else
+static void split_failure(struct kunit *test)
+{
+	kunit_skip(test, "needs GENERIC_PAGEATTR");
+}
+#endif
 
 /* Direct map changes on test-owned blocks */
 
@@ -405,36 +538,6 @@ static const struct direct_map_op direct_map_op_invalid = {
 	.needs_direct_map_api = true,
 };
 
-struct direct_map_block {
-	struct page *page;
-	unsigned long nr;
-	unsigned int order;
-	bool contig;
-	const struct direct_map_op *op;
-	bool dirty;
-};
-
-static struct page *direct_map_alloc_one(struct direct_map_block *blk)
-{
-#ifdef CONFIG_CONTIG_ALLOC
-	if (blk->contig)
-		return alloc_contig_pages(blk->nr, GFP_KERNEL | __GFP_NOWARN,
-					  numa_node_id(), NULL);
-#endif
-	return alloc_pages(GFP_KERNEL | __GFP_NOWARN, blk->order);
-}
-
-static void direct_map_free_one(struct direct_map_block *blk, struct page *page)
-{
-#ifdef CONFIG_CONTIG_ALLOC
-	if (blk->contig) {
-		free_contig_range(page_to_pfn(page), blk->nr);
-		return;
-	}
-#endif
-	__free_pages(page, blk->order);
-}
-
 static void direct_map_block_free(void *arg)
 {
 	struct direct_map_block *blk = arg;
@@ -445,31 +548,6 @@ static void direct_map_block_free(void *arg)
 	if (blk->dirty && blk->op->restore(blk->page, blk->nr))
 		return;
 	direct_map_free_one(blk, blk->page);
-}
-
-/*
- * Prefer a block that is still mapped with a large leaf, so that the
- * requests have to split it: blocks freed by earlier cases come back split.
- */
-static void direct_map_pick_block(struct direct_map_block *blk)
-{
-	struct page *tried[NR_BLOCK_TRIES];
-	unsigned int i, n;
-
-	for (n = 0; n < NR_BLOCK_TRIES; n++) {
-		tried[n] = direct_map_alloc_one(blk);
-		if (!tried[n])
-			break;
-		if (leaf_size((unsigned long)page_address(tried[n])) > PAGE_SIZE) {
-			blk->page = tried[n++];
-			break;
-		}
-	}
-	if (!blk->page && n)
-		blk->page = tried[0];
-	for (i = 0; i < n; i++)
-		if (tried[i] != blk->page)
-			direct_map_free_one(blk, tried[i]);
 }
 
 static struct direct_map_block *direct_map_block_alloc(struct kunit *test,
@@ -672,6 +750,7 @@ static struct kunit_case set_memory_test_cases[] = {
 	KUNIT_CASE(zero_numpages),
 	KUNIT_CASE(vmalloc_hole),
 	KUNIT_CASE(vmap_alias_straddle),
+	KUNIT_CASE(split_failure),
 	KUNIT_CASE(direct_map_pmd_ro),
 	KUNIT_CASE(direct_map_pmd_invalid),
 	KUNIT_CASE_SLOW(direct_map_pud_ro),
