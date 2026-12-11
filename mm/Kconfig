@@ -1492,6 +1492,19 @@ config VMSTAT_KUNIT_TEST
 
 	  If unsure, say N.
 
+config SET_MEMORY_KUNIT_TEST
+	bool "set_memory() KUnit tests" if !KUNIT_ALL_TESTS
+	depends on ARCH_HAS_SET_MEMORY
+	depends on KUNIT=y
+	default KUNIT_ALL_TESTS
+	help
+	  Check that set_memory_*() and set_direct_map_*() change the
+	  permissions of exactly the requested range and of its direct map
+	  aliases. The tests allocate PMD- and PUD-sized blocks while the
+	  kernel boots.
+
+	  If unsure, say N.
+
 config ARCH_HAS_CHECK_WX
 	bool
 
