@@ -359,6 +359,12 @@ config ARCH_HAS_SET_MEMORY
 config ARCH_HAS_SET_DIRECT_MAP
 	bool
 
+# Select if arch implements set_memory_*() and set_direct_map_*() with the
+# generic code in mm/pageattr.c
+config GENERIC_PAGEATTR
+	bool
+	depends on ARCH_HAS_SET_MEMORY
+
 #
 # Select if the architecture provides the arch_dma_set_uncached symbol to
 # either provide an uncached segment alias for a DMA allocation, or

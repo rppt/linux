@@ -1,0 +1,98 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * The interface between the generic set_memory_*() and set_direct_map_*()
+ * code in mm/pageattr.c and the architectures that use it.
+ */
+#ifndef _LINUX_PAGEATTR_H
+#define _LINUX_PAGEATTR_H
+
+#include <linux/pgtable.h>
+
+/* The operations of set_memory_*() and set_direct_map_*_noflush() */
+enum cpa_op {
+	CPA_OP_RO,
+	CPA_OP_RW,
+	CPA_OP_X,
+	CPA_OP_NX,
+	CPA_OP_ROX,
+	CPA_OP_RW_NX,
+	CPA_OP_DIRECT_MAP_INVALID,
+	CPA_OP_DIRECT_MAP_DEFAULT,
+	CPA_OP_NR
+};
+
+/* The bits to set and to clear, in the format of a PTE */
+struct cpa_masks {
+	pgprot_t	set;
+	pgprot_t	clr;
+};
+
+/*
+ * A leaf: a PTE or a large page.
+ *
+ * @kpte points to the entry at @level, whatever its type is.
+ * @prot has the format of a PTE at every level, without the pfn and
+ * without the bits that tell a large page from a PTE.
+ */
+struct cpa_leaf {
+	void			*kpte;
+	enum pgtable_level	level;
+	unsigned long		addr;
+	unsigned long		size;
+	unsigned long		pfn;
+	pgprot_t		prot;
+};
+
+/* What a request changed, for the TLB flush */
+struct cpa_flush_info {
+	/* the changed leaves; empty when the caller flushes */
+	unsigned long	start;
+	unsigned long	end;
+	/* the number of large pages split */
+	unsigned int	splits;
+};
+
+#include <asm/pageattr.h>
+
+/*
+ * The masks for @op. The core never looks at the bits, it only applies them
+ * to a leaf's prot.
+ */
+struct cpa_masks arch_cpa_masks(enum cpa_op op);
+
+/*
+ * Fill in the pfn and the prot of @leaf, whose entry the core found at
+ * @leaf->level. The entry is never empty, but it may be not present.
+ */
+void arch_cpa_decode_leaf(struct cpa_leaf *leaf);
+
+/* Write @prot to the entry of @leaf */
+void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot);
+
+/*
+ * Flush the TLB after a request; cpa_flush_tlb_kernel_range() is the
+ * default
+ */
+void arch_cpa_flush(const struct cpa_flush_info *flush);
+
+/*
+ * Replace @leaf with @table, filled with entries that map the same memory
+ * with the same prot. An architecture that can't split @leaf, or can't
+ * split at all, returns false from arch_cpa_can_split(), and requests that
+ * need the split fail.
+ */
+#ifndef arch_cpa_can_split
+static inline bool arch_cpa_can_split(const struct cpa_leaf *leaf)
+{
+	return false;
+}
+
+static inline void arch_cpa_split_leaf(struct cpa_leaf *leaf, void *table)
+{
+}
+#endif
+
+void cpa_flush_tlb_kernel_range(const struct cpa_flush_info *flush);
+void *cpa_alloc_pgtable(enum pgtable_level level, unsigned long addr);
+
+#endif /* _LINUX_PAGEATTR_H */
