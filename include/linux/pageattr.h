@@ -45,9 +45,12 @@ struct cpa_leaf {
 
 /* What a request changed, for the TLB flush */
 struct cpa_flush_info {
-	/* the changed leaves; empty when the caller flushes */
+	/* the changed leaves of the range; empty when the caller flushes */
 	unsigned long	start;
 	unsigned long	end;
+	/* the changed leaves of the direct map aliases */
+	unsigned long	alias_start;
+	unsigned long	alias_end;
 	/* the number of large pages split */
 	unsigned int	splits;
 };
