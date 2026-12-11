@@ -45,9 +45,12 @@ struct cpa_leaf {
 
 /* What a request changed, for the TLB flush */
 struct cpa_flush_info {
-	/* the changed leaves; empty when the caller flushes */
+	/* the changed leaves of the range; empty when the caller flushes */
 	unsigned long	start;
 	unsigned long	end;
+	/* the changed leaves of the direct map aliases */
+	unsigned long	alias_start;
+	unsigned long	alias_end;
 	/* the number of large pages split */
 	unsigned int	splits;
 };
@@ -89,6 +92,27 @@ static inline bool arch_cpa_can_split(const struct cpa_leaf *leaf)
 
 static inline void arch_cpa_split_leaf(struct cpa_leaf *leaf, void *table)
 {
+}
+#endif
+
+/*
+ * The masks for the direct map alias of memory that @op changes outside
+ * the direct map. Empty masks leave the alias alone. By default the alias
+ * follows only the write permission.
+ */
+#ifndef arch_cpa_alias_masks
+static inline struct cpa_masks arch_cpa_alias_masks(enum cpa_op op)
+{
+	switch (op) {
+	case CPA_OP_RO:
+	case CPA_OP_ROX:
+		return arch_cpa_masks(CPA_OP_RO);
+	case CPA_OP_RW:
+	case CPA_OP_RW_NX:
+		return arch_cpa_masks(CPA_OP_RW);
+	default:
+		return (struct cpa_masks){ };
+	}
 }
 #endif
 
