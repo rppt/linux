@@ -74,6 +74,7 @@ config RISCV
 	select ARCH_SUPPORTS_HUGETLBFS if MMU
 	select ARCH_SUPPORTS_KEXEC
 	select ARCH_SUPPORTS_KEXEC_FILE		if 64BIT
+	select ARCH_SUPPORTS_KEXEC_HANDOVER	if 64BIT && MMU
 	select ARCH_SUPPORTS_KEXEC_PURGATORY	if 64BIT
 	select ARCH_SUPPORTS_LTO_CLANG if CMODEL_MEDANY
 	select ARCH_SUPPORTS_LTO_CLANG_THIN
@@ -609,7 +610,7 @@ config RISCV_ISA_SSQOSID
 
 config RISCV_ISA_SV48
 	bool "Page-Based 48-bit Virtual-Memory System"
-	depends on 64BIT
+	depends on 64BIT && MMU
 	default y
 	help
 	  Add support for the Page-Based 48-bit Virtual-Memory System.
@@ -621,7 +622,7 @@ config RISCV_ISA_SV48
 
 config RISCV_ISA_SV57
 	bool "Page-Based 57-bit Virtual-Memory System"
-	depends on 64BIT
+	depends on 64BIT && MMU
 	default y
 	help
 	  Add support for the Page-Based 57-bit Virtual-Memory System.
