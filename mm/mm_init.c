@@ -1930,8 +1930,6 @@ static void __init free_area_init(void)
 		}
 	}
 
-	calc_nr_kernel_pages();
-
 	/* disable hash distribution for systems with a single node */
 	fixup_hashdist();
 
@@ -2707,6 +2705,9 @@ void __init mm_core_init_early(void)
 
 	sparse_init();
 	memmap_init();
+
+	/* must follow the large memblock allocations above */
+	calc_nr_kernel_pages();
 }
 
 /*
