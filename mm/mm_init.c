@@ -2385,11 +2385,26 @@ static void *__init alloc_large_hash_late(unsigned long size, int flags)
 	return table;
 }
 
-/*
- * allocate a large system hash table from bootmem
- * - it is assumed that the hash table must contain an exact power-of-2
- *   quantity of entries
- * - limit is the number of hash buckets, not the total allocation size
+/**
+ * alloc_large_system_hash - allocate a hash table scaled by the memory size
+ * @tablename: name of the table for the boot log
+ * @bucketsize: size of a hash bucket in bytes
+ * @numentries: number of buckets, 0 to size the table by the amount of memory
+ * @scale: log2 of the amount of memory in bytes per bucket
+ * @flags: %HASH_EARLY to allocate from memblock, %HASH_ZERO to zero the table
+ * @_hash_shift: if not %NULL, returns log2 of the number of buckets
+ * @low_limit: minimal number of buckets
+ * @high_limit: maximal number of buckets, 0 to limit the table to 1/16 of
+ *		the memory and to scale it slower on 64-bit machines with
+ *		more than 64G of memory
+ *
+ * The number of buckets is always a power of two and does not exceed 2^31.
+ * A non-zero @numentries is rounded up to a power of two, while limits
+ * that are not powers of two round the number of buckets down. If
+ * @low_limit exceeds the maximal number of buckets, the maximum takes
+ * precedence.
+ *
+ * Return: pointer to the allocated table. Panics if the allocation fails.
  */
 void *__init alloc_large_system_hash(const char *tablename,
 				     unsigned long bucketsize,
