@@ -2443,13 +2443,11 @@ void *__init alloc_large_system_hash(const char *tablename,
 
 	log2qty = ilog2(numentries);
 
-	do {
-		size = bucketsize << log2qty;
-		if (flags & HASH_EARLY)
-			table = alloc_large_hash_early(size, flags);
-		else
-			table = alloc_large_hash_late(size, flags);
-	} while (!table && size > PAGE_SIZE && --log2qty);
+	size = bucketsize << log2qty;
+	if (flags & HASH_EARLY)
+		table = alloc_large_hash_early(size, flags);
+	else
+		table = alloc_large_hash_late(size, flags);
 
 	if (!table)
 		panic("Failed to allocate %s hash table\n", tablename);
