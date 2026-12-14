@@ -259,7 +259,6 @@ static unsigned long required_movablecore __initdata;
 static unsigned long required_movablecore_percent __initdata;
 
 static unsigned long nr_kernel_pages __initdata;
-static unsigned long nr_all_pages __initdata;
 
 static bool deferred_struct_pages __meminitdata;
 
@@ -1347,14 +1346,12 @@ static void __init calc_nr_kernel_pages(void)
 		start_pfn = PFN_UP(start_addr);
 		end_pfn   = PFN_DOWN(end_addr);
 
-		if (start_pfn < end_pfn) {
-			nr_all_pages += end_pfn - start_pfn;
 #ifdef CONFIG_HIGHMEM
-			start_pfn = clamp(start_pfn, 0, high_zone_low);
-			end_pfn = clamp(end_pfn, 0, high_zone_low);
+		start_pfn = clamp(start_pfn, 0, high_zone_low);
+		end_pfn = clamp(end_pfn, 0, high_zone_low);
 #endif
+		if (start_pfn < end_pfn)
 			nr_kernel_pages += end_pfn - start_pfn;
-		}
 	}
 }
 
@@ -2442,9 +2439,9 @@ void *__init alloc_large_system_hash(const char *tablename,
 	}
 	numentries = roundup_pow_of_two(numentries);
 
-	/* limit allocation size to 1/16 total memory by default */
+	/* limit allocation size to 1/16 low memory by default */
 	if (max == 0) {
-		max = ((unsigned long long)nr_all_pages << PAGE_SHIFT) >> 4;
+		max = ((unsigned long long)nr_kernel_pages << PAGE_SHIFT) >> 4;
 		max = div64_ul(max, bucketsize);
 	}
 	max = min(max, 0x80000000ULL);
