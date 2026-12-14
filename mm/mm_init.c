@@ -2362,7 +2362,7 @@ static void *__init alloc_large_hash_early(unsigned long size, int flags)
 
 static void *__init alloc_large_hash_late(unsigned long size, int flags)
 {
-	gfp_t gfp_flags = GFP_ATOMIC;
+	gfp_t gfp_flags = GFP_KERNEL;
 	void *table;
 
 	if (flags & HASH_ZERO)
