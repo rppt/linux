@@ -89,6 +89,8 @@ unsigned long try_to_free_mem_cgroup_pages(struct mem_cgroup *memcg,
 #ifdef CONFIG_NUMA
 extern int sysctl_min_unmapped_ratio;
 extern int sysctl_min_slab_ratio;
+
+void numa_boot_interleave_nodes(nodemask_t *nodes);
 #endif
 
 /*

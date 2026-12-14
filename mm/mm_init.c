@@ -674,6 +674,31 @@ int __meminit early_pfn_to_nid(unsigned long pfn)
 	return nid;
 }
 
+void __init numa_boot_interleave_nodes(nodemask_t *nodes)
+{
+	unsigned long largest = 0;
+	int nid, prefer = 0;
+
+	nodes_clear(*nodes);
+	for_each_node_state(nid, N_MEMORY) {
+		unsigned long total_pages = node_present_pages(nid);
+
+		/* Preserve the largest node */
+		if (largest < total_pages) {
+			largest = total_pages;
+			prefer = nid;
+		}
+
+		/* Interleave this node? */
+		if ((total_pages << PAGE_SHIFT) >= (16 << 20))
+			node_set(nid, *nodes);
+	}
+
+	/* All too small, use the largest */
+	if (unlikely(nodes_empty(*nodes)))
+		node_set(prefer, *nodes);
+}
+
 bool hashdist = HASHDIST_DEFAULT;
 
 static int __init set_hashdist(char *str)

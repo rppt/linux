@@ -3376,8 +3376,7 @@ static inline void __init check_numabalancing_enable(void)
 void __init numa_policy_init(void)
 {
 	nodemask_t interleave_nodes;
-	unsigned long largest = 0;
-	int nid, prefer = 0;
+	int nid;
 
 	policy_cache = kmem_cache_create("numa_policy",
 					 sizeof(struct mempolicy),
@@ -3401,24 +3400,7 @@ void __init numa_policy_init(void)
 	 * enabled across suitably sized nodes (default is >= 16MB), or
 	 * fall back to the largest node if they're all smaller.
 	 */
-	nodes_clear(interleave_nodes);
-	for_each_node_state(nid, N_MEMORY) {
-		unsigned long total_pages = node_present_pages(nid);
-
-		/* Preserve the largest node */
-		if (largest < total_pages) {
-			largest = total_pages;
-			prefer = nid;
-		}
-
-		/* Interleave this node? */
-		if ((total_pages << PAGE_SHIFT) >= (16 << 20))
-			node_set(nid, interleave_nodes);
-	}
-
-	/* All too small, use the largest */
-	if (unlikely(nodes_empty(interleave_nodes)))
-		node_set(prefer, interleave_nodes);
+	numa_boot_interleave_nodes(&interleave_nodes);
 
 	if (do_set_mempolicy(MPOL_INTERLEAVE, 0, &interleave_nodes))
 		pr_err("%s: interleaving failed\n", __func__);
