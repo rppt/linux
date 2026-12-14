@@ -2376,7 +2376,10 @@ static void *__init alloc_large_hash_late(unsigned long size, int flags)
 	 * some pages at the end of hash table which
 	 * alloc_pages_exact() automatically does
 	 */
-	table = alloc_pages_exact(size, gfp_flags);
+	table = alloc_pages_exact(size, gfp_flags | __GFP_NOWARN);
+	if (!table)
+		return vmalloc_huge(size, gfp_flags);
+
 	kmemleak_alloc(table, size, 1, gfp_flags);
 
 	return table;
