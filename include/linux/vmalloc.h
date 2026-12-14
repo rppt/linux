@@ -9,6 +9,7 @@
 #include <linux/init.h>
 #include <linux/list.h>
 #include <linux/llist.h>
+#include <linux/nodemask_types.h>
 #include <asm/page.h>		/* pgprot_t */
 #include <linux/rbtree.h>
 #include <linux/overflow.h>
@@ -185,6 +186,10 @@ void *__vmalloc_node_noprof(unsigned long size, unsigned long align, gfp_t gfp_m
 
 void *vmalloc_huge_node_noprof(unsigned long size, gfp_t gfp_mask, int node) __alloc_size(1);
 #define vmalloc_huge_node(...)	alloc_hooks(vmalloc_huge_node_noprof(__VA_ARGS__))
+
+void *vmalloc_huge_nodes_noprof(unsigned long size, gfp_t gfp_mask,
+				const nodemask_t *nodes) __alloc_size(1);
+#define vmalloc_huge_nodes(...)	alloc_hooks(vmalloc_huge_nodes_noprof(__VA_ARGS__))
 
 static inline void *vmalloc_huge(unsigned long size, gfp_t gfp_mask)
 {

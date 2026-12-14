@@ -219,6 +219,12 @@ void *vmalloc_huge_node_noprof(unsigned long size, gfp_t gfp_mask, int node)
 	return __vmalloc_noprof(size, gfp_mask);
 }
 
+void *vmalloc_huge_nodes_noprof(unsigned long size, gfp_t gfp_mask,
+				const nodemask_t *nodes)
+{
+	return __vmalloc_noprof(size, gfp_mask);
+}
+
 /*
  *	vzalloc - allocate virtually contiguous memory with zero fill
  *

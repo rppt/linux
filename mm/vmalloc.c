@@ -3702,7 +3702,7 @@ static inline gfp_t vmalloc_gfp_adjust(gfp_t flags, const bool large)
 }
 
 static inline unsigned long
-vm_area_alloc_pages(gfp_t gfp, int nid,
+vm_area_alloc_pages(gfp_t gfp, int nid, const nodemask_t *nodes,
 		unsigned int order, unsigned long nr_pages, struct page **pages)
 {
 	unsigned long nr_allocated = 0;
@@ -3722,6 +3722,9 @@ vm_area_alloc_pages(gfp_t gfp, int nid,
 	 * order long chunks.
 	 */
 	while (large_order > order && nr_remaining) {
+		if (nodes)
+			nid = next_node_in(nid, *nodes);
+
 		if (nid == NUMA_NO_NODE)
 			page = alloc_pages_noprof(large_gfp, large_order);
 		else
@@ -3751,7 +3754,7 @@ vm_area_alloc_pages(gfp_t gfp, int nid,
 	 * to fails, fallback to a single page allocator that is
 	 * more permissive.
 	 */
-	if (!order) {
+	if (!order && !nodes) {
 		while (nr_allocated < nr_pages) {
 			unsigned int nr, nr_pages_request;
 			unsigned long i;
@@ -3796,6 +3799,9 @@ vm_area_alloc_pages(gfp_t gfp, int nid,
 	while (nr_allocated < nr_pages) {
 		if (!(gfp & __GFP_NOFAIL) && fatal_signal_pending(current))
 			break;
+
+		if (nodes)
+			nid = next_node_in(nid, *nodes);
 
 		if (nid == NUMA_NO_NODE)
 			page = alloc_pages_noprof(gfp, order);
@@ -3901,7 +3907,7 @@ memalloc_restore_scope(unsigned int flags)
 
 static void *__vmalloc_area_node(struct vm_struct *area, gfp_t gfp_mask,
 				 pgprot_t prot, unsigned int page_shift,
-				 int node)
+				 int node, const nodemask_t *nodes)
 {
 	const gfp_t nested_gfp = (gfp_mask & GFP_RECLAIM_MASK) | __GFP_ZERO;
 	bool nofail = gfp_mask & __GFP_NOFAIL;
@@ -3946,7 +3952,7 @@ static void *__vmalloc_area_node(struct vm_struct *area, gfp_t gfp_mask,
 	 * to order-0 pages if high-order attempt is unsuccessful.
 	 */
 	area->nr_pages = vm_area_alloc_pages(
-			vmalloc_gfp_adjust(gfp_mask, page_order), node,
+			vmalloc_gfp_adjust(gfp_mask, page_order), node, nodes,
 			page_order, nr_small_pages, area->pages);
 
 	/*
@@ -4022,51 +4028,10 @@ static gfp_t vmalloc_fix_flags(gfp_t flags)
 	return flags;
 }
 
-/**
- * __vmalloc_node_range - allocate virtually contiguous memory
- * @size:		  allocation size
- * @align:		  desired alignment
- * @start:		  vm area range start
- * @end:		  vm area range end
- * @gfp_mask:		  flags for the page level allocator
- * @prot:		  protection mask for the allocated pages
- * @vm_flags:		  additional vm area flags (e.g. %VM_NO_GUARD)
- * @node:		  node to use for allocation or NUMA_NO_NODE
- * @caller:		  caller's return address
- *
- * Allocate enough pages to cover @size from the page level
- * allocator with @gfp_mask flags and map them into contiguous
- * virtual range with protection @prot.
- *
- * Supported GFP classes: %GFP_KERNEL, %GFP_ATOMIC, %GFP_NOWAIT,
- * %__GFP_RETRY_MAYFAIL, %__GFP_NORETRY, %GFP_NOFS and %GFP_NOIO.
- * Zone modifiers are not supported.
- * Please note %GFP_ATOMIC and %GFP_NOWAIT are supported only
- * by __vmalloc().
- *
- * Retry modifiers: only %__GFP_NOFAIL is fully supported;
- * %__GFP_NORETRY and %__GFP_RETRY_MAYFAIL are supported with limitation,
- * i.e. page tables are allocated with NOWAIT semantic so they might fail
- * under moderate memory pressure.
- *
- * %__GFP_NOWARN can be used to suppress failure messages.
- *
- * %__GFP_SKIP_KASAN can be used to skip unpoisoning of mapped pages
- * (when prot=%PAGE_KERNEL).
- *
- * %VM_ALLOW_HUGE_VMAP allocates huge pages when possible and falls back to
- * base pages if huge page allocation fails.
- *
- * %VM_REQUIRE_HUGE_VMAP implies %VM_ALLOW_HUGE_VMAP and fails instead of
- * silently falling back to base pages.
- *
- * Can not be called from interrupt nor NMI contexts.
- * Return: the address of the area or %NULL on failure
- */
-void *__vmalloc_node_range_noprof(unsigned long size, unsigned long align,
+static void *__vmalloc_range_nodes(unsigned long size, unsigned long align,
 			unsigned long start, unsigned long end, gfp_t gfp_mask,
 			pgprot_t prot, unsigned long vm_flags, int node,
-			const void *caller)
+			const nodemask_t *nodes, const void *caller)
 {
 	struct vm_struct *area;
 	void *ret;
@@ -4149,7 +4114,7 @@ again:
 	}
 
 	/* Allocate physical pages and map them into vmalloc space. */
-	ret = __vmalloc_area_node(area, gfp_mask, prot, shift, node);
+	ret = __vmalloc_area_node(area, gfp_mask, prot, shift, node, nodes);
 	if (!ret)
 		goto fail;
 
@@ -4189,6 +4154,56 @@ fail:
 	}
 
 	return NULL;
+}
+
+/**
+ * __vmalloc_node_range - allocate virtually contiguous memory
+ * @size:		  allocation size
+ * @align:		  desired alignment
+ * @start:		  vm area range start
+ * @end:		  vm area range end
+ * @gfp_mask:		  flags for the page level allocator
+ * @prot:		  protection mask for the allocated pages
+ * @vm_flags:		  additional vm area flags (e.g. %VM_NO_GUARD)
+ * @node:		  node to use for allocation or NUMA_NO_NODE
+ * @caller:		  caller's return address
+ *
+ * Allocate enough pages to cover @size from the page level
+ * allocator with @gfp_mask flags and map them into contiguous
+ * virtual range with protection @prot.
+ *
+ * Supported GFP classes: %GFP_KERNEL, %GFP_ATOMIC, %GFP_NOWAIT,
+ * %__GFP_RETRY_MAYFAIL, %__GFP_NORETRY, %GFP_NOFS and %GFP_NOIO.
+ * Zone modifiers are not supported.
+ * Please note %GFP_ATOMIC and %GFP_NOWAIT are supported only
+ * by __vmalloc().
+ *
+ * Retry modifiers: only %__GFP_NOFAIL is fully supported;
+ * %__GFP_NORETRY and %__GFP_RETRY_MAYFAIL are supported with limitation,
+ * i.e. page tables are allocated with NOWAIT semantic so they might fail
+ * under moderate memory pressure.
+ *
+ * %__GFP_NOWARN can be used to suppress failure messages.
+ *
+ * %__GFP_SKIP_KASAN can be used to skip unpoisoning of mapped pages
+ * (when prot=%PAGE_KERNEL).
+ *
+ * %VM_ALLOW_HUGE_VMAP allocates huge pages when possible and falls back to
+ * base pages if huge page allocation fails.
+ *
+ * %VM_REQUIRE_HUGE_VMAP implies %VM_ALLOW_HUGE_VMAP and fails instead of
+ * silently falling back to base pages.
+ *
+ * Can not be called from interrupt nor NMI contexts.
+ * Return: the address of the area or %NULL on failure
+ */
+void *__vmalloc_node_range_noprof(unsigned long size, unsigned long align,
+			unsigned long start, unsigned long end, gfp_t gfp_mask,
+			pgprot_t prot, unsigned long vm_flags, int node,
+			const void *caller)
+{
+	return __vmalloc_range_nodes(size, align, start, end, gfp_mask, prot,
+				     vm_flags, node, NULL, caller);
 }
 
 /**
@@ -4272,6 +4287,30 @@ void *vmalloc_huge_node_noprof(unsigned long size, gfp_t gfp_mask, int node)
 					   node, __builtin_return_address(0));
 }
 EXPORT_SYMBOL_GPL(vmalloc_huge_node_noprof);
+
+/**
+ * vmalloc_huge_nodes - allocate virtually contiguous memory across nodes
+ * @size:      allocation size
+ * @gfp_mask:  flags for the page level allocator
+ * @nodes:     nodes to take the pages from, must not be empty
+ *
+ * Allocate enough pages to cover @size from the page level allocator,
+ * taking them from @nodes in a round-robin order, and map them into
+ * contiguous kernel virtual space. If @size is greater than or equal to
+ * PMD_SIZE, allow using huge pages for the memory
+ *
+ * Return: pointer to the allocated memory or %NULL on error
+ */
+void *vmalloc_huge_nodes_noprof(unsigned long size, gfp_t gfp_mask,
+				const nodemask_t *nodes)
+{
+	if (unlikely(gfp_mask & ~GFP_VMALLOC_SUPPORTED))
+		gfp_mask = vmalloc_fix_flags(gfp_mask);
+	return __vmalloc_range_nodes(size, 1, VMALLOC_START, VMALLOC_END,
+				     gfp_mask, PAGE_KERNEL, VM_ALLOW_HUGE_VMAP,
+				     NUMA_NO_NODE, nodes,
+				     __builtin_return_address(0));
+}
 
 /**
  * vzalloc - allocate virtually contiguous memory with zero fill
