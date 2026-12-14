@@ -624,6 +624,8 @@ void __meminit __init_single_page(struct page *page, unsigned long pfn,
 	vmemmap_optimization_verify_zone(page);
 }
 
+static nodemask_t hashdist_nodes __initdata;
+
 #ifdef CONFIG_NUMA
 /*
  * During memory init memblocks map pfns to nids. The search is expensive and
@@ -707,10 +709,13 @@ static int __init set_hashdist(char *str)
 }
 __setup("hashdist=", set_hashdist);
 
-static inline void fixup_hashdist(void)
+static void __init fixup_hashdist(void)
 {
 	if (num_node_state(N_MEMORY) == 1)
 		hashdist = false;
+
+	if (hashdist)
+		numa_boot_interleave_nodes(&hashdist_nodes);
 }
 #else
 static inline void fixup_hashdist(void) {}
@@ -2388,7 +2393,10 @@ static void *__init alloc_large_hash_late(unsigned long size, int flags)
 	if (flags & HASH_ZERO)
 		gfp_flags |= __GFP_ZERO;
 
-	if (get_order(size) > MAX_PAGE_ORDER || hashdist)
+	if (hashdist)
+		return vmalloc_huge_nodes(size, gfp_flags, &hashdist_nodes);
+
+	if (get_order(size) > MAX_PAGE_ORDER)
 		return vmalloc_huge(size, gfp_flags);
 
 	/*
