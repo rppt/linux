@@ -2352,6 +2352,36 @@ void __init page_alloc_init_late(void)
 #define ADAPT_SCALE_SHIFT	2
 #define ADAPT_SCALE_NPAGES	(ADAPT_SCALE_BASE >> PAGE_SHIFT)
 
+static void *__init alloc_large_hash_early(unsigned long size, int flags)
+{
+	if (flags & HASH_ZERO)
+		return memblock_alloc(size, SMP_CACHE_BYTES);
+
+	return memblock_alloc_raw(size, SMP_CACHE_BYTES);
+}
+
+static void *__init alloc_large_hash_late(unsigned long size, int flags)
+{
+	gfp_t gfp_flags = GFP_ATOMIC;
+	void *table;
+
+	if (flags & HASH_ZERO)
+		gfp_flags |= __GFP_ZERO;
+
+	if (get_order(size) > MAX_PAGE_ORDER || hashdist)
+		return vmalloc_huge(size, gfp_flags);
+
+	/*
+	 * If bucketsize is not a power-of-two, we may free
+	 * some pages at the end of hash table which
+	 * alloc_pages_exact() automatically does
+	 */
+	table = alloc_pages_exact(size, gfp_flags);
+	kmemleak_alloc(table, size, 1, gfp_flags);
+
+	return table;
+}
+
 /*
  * allocate a large system hash table from bootmem
  * - it is assumed that the hash table must contain an exact power-of-2
@@ -2370,9 +2400,6 @@ void *__init alloc_large_system_hash(const char *tablename,
 	unsigned long long max = high_limit;
 	unsigned long log2qty, size;
 	void *table;
-	gfp_t gfp_flags;
-	bool virt;
-	bool huge;
 
 	/* allow the kernel cmdline to have a say */
 	if (!numentries) {
@@ -2413,30 +2440,12 @@ void *__init alloc_large_system_hash(const char *tablename,
 
 	log2qty = ilog2(numentries);
 
-	gfp_flags = (flags & HASH_ZERO) ? GFP_ATOMIC | __GFP_ZERO : GFP_ATOMIC;
 	do {
-		virt = false;
 		size = bucketsize << log2qty;
-		if (flags & HASH_EARLY) {
-			if (flags & HASH_ZERO)
-				table = memblock_alloc(size, SMP_CACHE_BYTES);
-			else
-				table = memblock_alloc_raw(size,
-							   SMP_CACHE_BYTES);
-		} else if (get_order(size) > MAX_PAGE_ORDER || hashdist) {
-			table = vmalloc_huge(size, gfp_flags);
-			virt = true;
-			if (table)
-				huge = is_vm_area_hugepages(table);
-		} else {
-			/*
-			 * If bucketsize is not a power-of-two, we may free
-			 * some pages at the end of hash table which
-			 * alloc_pages_exact() automatically does
-			 */
-			table = alloc_pages_exact(size, gfp_flags);
-			kmemleak_alloc(table, size, 1, gfp_flags);
-		}
+		if (flags & HASH_EARLY)
+			table = alloc_large_hash_early(size, flags);
+		else
+			table = alloc_large_hash_late(size, flags);
 	} while (!table && size > PAGE_SIZE && --log2qty);
 
 	if (!table)
@@ -2444,7 +2453,9 @@ void *__init alloc_large_system_hash(const char *tablename,
 
 	pr_info("%s hash table entries: %ld (order: %d, %lu bytes, %s)\n",
 		tablename, 1UL << log2qty, get_order(size), size,
-		virt ? (huge ? "vmalloc hugepage" : "vmalloc") : "linear");
+		is_vmalloc_addr(table) ?
+		(is_vm_area_hugepages(table) ? "vmalloc hugepage" : "vmalloc") :
+		"linear");
 
 	if (_hash_shift)
 		*_hash_shift = log2qty;
