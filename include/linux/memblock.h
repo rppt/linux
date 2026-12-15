@@ -591,11 +591,7 @@ extern void *alloc_large_system_hash(const char *tablename,
 #define HASH_EARLY	0x00000001	/* Allocating during early boot? */
 #define HASH_ZERO	0x00000002	/* Zero allocated hash table */
 
-/* Only NUMA needs hash distribution. 64bit NUMA architectures have
- * sufficient vmalloc space.
- */
 #ifdef CONFIG_NUMA
-#define HASHDIST_DEFAULT IS_ENABLED(CONFIG_64BIT)
 extern bool hashdist;		/* Distribute hashes across NUMA nodes? */
 #else
 #define hashdist (false)

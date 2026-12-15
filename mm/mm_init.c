@@ -674,21 +674,18 @@ int __meminit early_pfn_to_nid(unsigned long pfn)
 	return nid;
 }
 
-bool hashdist = HASHDIST_DEFAULT;
+bool hashdist;
 
-static int __init set_hashdist(char *str)
+/* Only NUMA needs hash distribution. 64bit NUMA architectures have
+ * sufficient vmalloc space.
+ */
+static void __init hashdist_init(void)
 {
-	return kstrtobool(str, &hashdist) == 0;
-}
-__setup("hashdist=", set_hashdist);
-
-static inline void fixup_hashdist(void)
-{
-	if (num_node_state(N_MEMORY) == 1)
-		hashdist = false;
+	if (IS_ENABLED(CONFIG_64BIT))
+		hashdist = num_node_state(N_NORMAL_MEMORY) > 1;
 }
 #else
-static inline void fixup_hashdist(void) {}
+static inline void hashdist_init(void) {}
 #endif /* CONFIG_NUMA */
 
 static __meminit void pageblock_migratetype_init_range(unsigned long pfn,
@@ -1927,8 +1924,7 @@ static void __init free_area_init(void)
 		}
 	}
 
-	/* disable hash distribution for systems with a single node */
-	fixup_hashdist();
+	hashdist_init();
 
 	set_high_memory();
 }

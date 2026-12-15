@@ -1952,11 +1952,6 @@ Kernel parameters
 			For controlling hashing dynamically at runtime,
 			use the "kernel.kptr_restrict" sysctl instead.
 
-	hashdist=	[KNL,NUMA] Large hashes allocated during boot
-			are distributed across NUMA nodes.  Defaults on
-			for 64-bit NUMA, off otherwise.
-			Format: 0 | 1 (for off | on)
-
 	hd=		[EIDE] (E)IDE hard drive subsystem geometry
 			Format: <cyl>,<head>,<sect>
 
