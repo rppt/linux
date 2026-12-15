@@ -674,7 +674,7 @@ int __meminit early_pfn_to_nid(unsigned long pfn)
 	return nid;
 }
 
-bool hashdist;
+bool hashdist __initdata;
 
 /* Only NUMA needs hash distribution. 64bit NUMA architectures have
  * sufficient vmalloc space.
