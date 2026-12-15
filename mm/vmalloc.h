@@ -14,6 +14,8 @@ int __must_check vmap_pages_range_noflush(unsigned long addr, unsigned long end,
 		pgprot_t prot, struct page **pages,
 		unsigned int page_shift, gfp_t gfp_mask);
 unsigned int get_vm_area_page_order(const struct vm_struct *vm);
+void *vmalloc_huge_nodes_noprof(unsigned long size, gfp_t gfp_mask,
+		const nodemask_t *nodes, int node) __alloc_size(1);
 #else
 static inline void vmalloc_init(void) {}
 
@@ -28,7 +30,15 @@ int __must_check vmap_pages_range_noflush(unsigned long addr, unsigned long end,
 static inline void vunmap_range_noflush(unsigned long start, unsigned long end)
 {
 }
+
+static inline void *vmalloc_huge_nodes_noprof(unsigned long size,
+		gfp_t gfp_mask, const nodemask_t *nodes, int node)
+{
+	return vmalloc_huge_node_noprof(size, gfp_mask, node);
+}
 #endif
+
+#define vmalloc_huge_nodes(...)	alloc_hooks(vmalloc_huge_nodes_noprof(__VA_ARGS__))
 
 struct vm_struct *__get_vm_area_node(unsigned long size,
 		unsigned long align, unsigned long shift,
