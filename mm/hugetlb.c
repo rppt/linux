@@ -6566,6 +6566,7 @@ int hugetlb_mfill_atomic_pte(pte_t *dst_pte,
 			     unsigned long src_addr,
 			     uffd_flags_t flags)
 {
+	const void __user *src = (const void __user *)src_addr;
 	const int vm_shared = dst_vma->vm_flags & VM_SHARED;
 	const bool is_continue = uffd_flags_mode_is(flags, MFILL_ATOMIC_CONTINUE);
 	const bool alloc_pagecache_folio = vm_shared && !is_continue;
@@ -6640,7 +6641,7 @@ int hugetlb_mfill_atomic_pte(pte_t *dst_pte,
 		}
 
 		/* Let the caller fault in the source outside mmap_lock */
-		if (unlikely(copy_folio_from_user(folio, (const void __user *)src_addr, false))) {
+		if (unlikely(copy_folio_from_user(folio, src))) {
 			ret = -ENOENT;
 			/* Free the allocated folio which may have
 			 * consumed a reservation.

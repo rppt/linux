@@ -7803,8 +7803,7 @@ int copy_user_large_folio(struct folio *dst, struct folio *src,
 }
 
 long copy_folio_from_user(struct folio *dst_folio,
-			   const void __user *usr_src,
-			   bool allow_pagefault)
+			   const void __user *usr_src)
 {
 	void *kaddr;
 	unsigned long i, rc = 0;
@@ -7815,11 +7814,9 @@ long copy_folio_from_user(struct folio *dst_folio,
 	for (i = 0; i < nr_pages; i++) {
 		subpage = folio_page(dst_folio, i);
 		kaddr = kmap_local_page(subpage);
-		if (!allow_pagefault)
-			pagefault_disable();
+		pagefault_disable();
 		rc = copy_from_user(kaddr, usr_src + i * PAGE_SIZE, PAGE_SIZE);
-		if (!allow_pagefault)
-			pagefault_enable();
+		pagefault_enable();
 		kunmap_local(kaddr);
 
 		ret_val -= (PAGE_SIZE - rc);
