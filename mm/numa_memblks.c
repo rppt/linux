@@ -166,19 +166,6 @@ void __init numa_remove_memblk_from(int idx, struct numa_meminfo *mi)
 }
 
 /**
- * numa_move_tail_memblk - Move a numa_memblk from one numa_meminfo to another
- * @dst: numa_meminfo to append block to
- * @idx: Index of memblk to remove
- * @src: numa_meminfo to remove memblk from
- */
-static void __init numa_move_tail_memblk(struct numa_meminfo *dst, int idx,
-					 struct numa_meminfo *src)
-{
-	dst->blk[dst->nr_blks++] = src->blk[idx];
-	numa_remove_memblk_from(idx, src);
-}
-
-/**
  * numa_add_memblk - Add one numa_memblk to numa_meminfo
  * @nid: NUMA node ID of the new memblk
  * @start: Start address of the new memblk
@@ -246,7 +233,8 @@ int __init numa_cleanup_meminfo(struct numa_meminfo *mi)
 		/* move / save reserved memory ranges */
 		if (!memblock_overlaps_region(&memblock.memory,
 					bi->start, bi->end - bi->start)) {
-			numa_move_tail_memblk(&numa_reserved_meminfo, i--, mi);
+			numa_add_reserved_memblk(bi->nid, bi->start, bi->end);
+			numa_remove_memblk_from(i--, mi);
 			continue;
 		}
 
