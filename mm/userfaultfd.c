@@ -2386,8 +2386,16 @@ static void userfaultfd_release_all(struct mm_struct *mm,
 	struct vm_area_struct *vma, *prev;
 	VMA_ITERATOR(vmi, mm, 0);
 
-	if (!mmget_not_zero(mm))
+	if (!mmget_not_zero(mm)) {
+		/*
+		 * The VMAs stay in the tree until exit_mmap() takes the mmap
+		 * write lock. Reset their context in place under the mmap
+		 * write lock, exit_mmap() holds a pointer to a VMA and merging
+		 * could free it.
+		 */
+		userfaultfd_release_new(ctx);
 		return;
+	}
 
 	/*
 	 * Flush page faults out of all CPUs. NOTE: all page faults
