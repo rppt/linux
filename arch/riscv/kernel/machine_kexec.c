@@ -11,7 +11,7 @@
 #include <asm/barrier.h>	/* For smp_wmb() */
 #include <asm/page.h>		/* For PAGE_MASK */
 #include <linux/libfdt.h>	/* For fdt_check_header() */
-#include <asm/set_memory.h>	/* For set_memory_x() */
+#include <asm/set_memory.h>	/* For set_memory_rox() */
 #include <linux/compiler.h>	/* For unreachable() */
 #include <linux/cpu.h>		/* For cpu_down() */
 #include <linux/reboot.h>
@@ -74,8 +74,8 @@ machine_kexec_prepare(struct kimage *image)
 		memcpy(control_code_buffer, riscv_kexec_relocate,
 			riscv_kexec_relocate_size);
 
-		/* Mark the control page executable */
-		set_memory_x((unsigned long) control_code_buffer, 1);
+		/* Mark the control page read-only and executable */
+		set_memory_rox((unsigned long) control_code_buffer, 1);
 	}
 
 	return 0;
@@ -86,14 +86,14 @@ machine_kexec_prepare(struct kimage *image)
  * machine_kexec_cleanup - Cleanup any leftovers from
  *			   machine_kexec_prepare
  *
- * This function is called by kimage_free to handle any arch-specific
- * allocations done on machine_kexec_prepare. Since we didn't do any
- * allocations there, this is just an empty function. Note that the
- * control buffer is freed by kimage_free.
+ * This function is called by kimage_free, which then frees the control
+ * buffer, so make the buffer writable and non-executable again.
  */
 void
 machine_kexec_cleanup(struct kimage *image)
 {
+	if (image->type != KEXEC_TYPE_CRASH)
+		set_memory_rw_nx((unsigned long)page_address(image->control_code_page), 1);
 }
 
 
