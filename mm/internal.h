@@ -1695,4 +1695,9 @@ bool file_is_dev_zero(const struct file *file);
 /* mmap_lock.c */
 void mmdrop_async(struct mm_struct *mm);
 
+#ifdef CONFIG_DEBUG_FS
+/* /sys/kernel/debug/mm */
+extern struct dentry *mm_debugfs_root;
+#endif
+
 #endif	/* __MM_INTERNAL_H */

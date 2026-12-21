@@ -6,6 +6,7 @@
  *
  */
 
+#include <linux/debugfs.h>
 #include <linux/kernel.h>
 #include <linux/mm.h>
 #include <linux/trace_events.h>
@@ -359,3 +360,14 @@ void vma_iter_dump_tree(const struct vma_iterator *vmi)
 }
 
 #endif		/* CONFIG_DEBUG_VM */
+
+#ifdef CONFIG_DEBUG_FS
+struct dentry *mm_debugfs_root;
+
+static int __init mm_debugfs_init(void)
+{
+	mm_debugfs_root = debugfs_create_dir("mm", NULL);
+	return 0;
+}
+postcore_initcall(mm_debugfs_init);
+#endif
