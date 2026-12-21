@@ -5,6 +5,7 @@
 
 #include <linux/pageattr.h>
 #include <linux/pgtable.h>
+#include <linux/proc_fs.h>
 #include <linux/vmalloc.h>
 #include <asm/cacheflush.h>
 #include <asm/tlbflush.h>
@@ -32,6 +33,21 @@ struct cpa_masks arch_cpa_masks(enum cpa_op op)
 {
 	return cpa_op_masks[op];
 }
+
+#ifdef CONFIG_PROC_FS
+/* The leaf sizes that best_map_size() maps the linear map with */
+void arch_report_meminfo(struct seq_file *m)
+{
+	unsigned long sizes = BIT(PAGE_SHIFT);
+
+	if (IS_ENABLED(CONFIG_64BIT))
+		sizes |= BIT(PMD_SHIFT);
+	if (pgtable_l4_enabled())
+		sizes |= BIT(PUD_SHIFT);
+
+	cpa_report_meminfo(m, sizes);
+}
+#endif
 
 /* Kernel mappings have no NAPOT entries, only user hugetlb does */
 void arch_cpa_decode_leaf(struct cpa_leaf *leaf)
