@@ -345,8 +345,8 @@ static unsigned long relocate_restore_code(void)
 
 	copy_page(page, hibernate_core_restore_code);
 
-	/* Make the page containing the relocated code executable. */
-	set_memory_x((unsigned long)page, 1);
+	/* Make the page containing the relocated code read-only and executable. */
+	set_memory_rox((unsigned long)page, 1);
 
 	return (unsigned long)page;
 }
@@ -373,11 +373,6 @@ int swsusp_arch_resume(void)
 	if (ret)
 		return ret;
 
-	/* Move the restore code to a new page so that it doesn't get overwritten by itself. */
-	relocated_restore_code = relocate_restore_code();
-	if (relocated_restore_code == -ENOMEM)
-		return -ENOMEM;
-
 	/*
 	 * Map the __hibernate_cpu_resume() address to the temporary page table so that the
 	 * restore code can jumps to it after finished restore the image. The next execution
@@ -394,6 +389,14 @@ int swsusp_arch_resume(void)
 	ret = temp_pgtable_mapping(resume_pg_dir, start, end, __pgprot(_PAGE_WRITE));
 	if (ret)
 		return ret;
+
+	/*
+	 * Move the restore code to a new page so that it doesn't get overwritten by itself.
+	 * Nothing fails after this, so the page isn't freed while it is read-only.
+	 */
+	relocated_restore_code = relocate_restore_code();
+	if (relocated_restore_code == -ENOMEM)
+		return -ENOMEM;
 
 	hibernate_restore_image(resume_hdr.saved_satp, (PFN_DOWN(__pa(resume_pg_dir)) | satp_mode),
 				resume_hdr.restore_cpu_addr);
