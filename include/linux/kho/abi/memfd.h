@@ -45,6 +45,21 @@
 #define MEMFD_LUO_FOLIO_UPTODATE	BIT(1)
 
 /**
+ * MEMFD_LUO_FILE_RDONLY - The file is open only for reading.
+ *
+ * A file that has neither MEMFD_LUO_FILE_RDONLY nor MEMFD_LUO_FILE_WRONLY set
+ * is open for both reading and writing.
+ */
+#define MEMFD_LUO_FILE_RDONLY		BIT(0)
+
+/**
+ * MEMFD_LUO_FILE_WRONLY - The file is open only for writing.
+ */
+#define MEMFD_LUO_FILE_WRONLY		BIT(1)
+
+#define MEMFD_LUO_ALL_FLAGS (MEMFD_LUO_FILE_RDONLY | MEMFD_LUO_FILE_WRONLY)
+
+/**
  * struct memfd_luo_folio_ser - Serialized state of a single folio.
  * @pfn:       The page frame number of the folio.
  * @flags:     Flags to describe the state of the folio.

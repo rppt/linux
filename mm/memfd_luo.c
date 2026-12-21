@@ -47,8 +47,8 @@
  *   reading/writing from their last position.
  *
  * File Status Flags
- *   memfds are always opened with ``O_RDWR`` and ``O_LARGEFILE``. This property
- *   is maintained.
+ *   memfds are opened with ``O_LARGEFILE``, and keep their access mode:
+ *   ``O_RDONLY``, ``O_WRONLY`` or ``O_RDWR``.
  *
  * Seals
  *   File seals set on the memfd are preserved and re-applied on restore.
@@ -299,6 +299,11 @@ static int memfd_luo_preserve(struct liveupdate_file_op_args *args)
 	ser->size = inode_size;
 	ser->seals = seals;
 
+	if (!(args->file->f_mode & FMODE_WRITE))
+		ser->flags |= MEMFD_LUO_FILE_RDONLY;
+	else if (!(args->file->f_mode & FMODE_READ))
+		ser->flags |= MEMFD_LUO_FILE_WRONLY;
+
 	err = memfd_luo_preserve_folios(args->file, &ser->folios,
 					&folios_ser, &nr_folios);
 	if (err)
@@ -514,6 +519,19 @@ put_folios:
 	return err;
 }
 
+static void memfd_luo_restore_mode(struct file *file, u32 flags)
+{
+	if (flags & MEMFD_LUO_FILE_RDONLY) {
+		file->f_flags &= ~O_ACCMODE;
+		file->f_mode &= ~(FMODE_WRITE | FMODE_CAN_WRITE | FMODE_PWRITE);
+	}
+
+	if (flags & MEMFD_LUO_FILE_WRONLY) {
+		file->f_flags = (file->f_flags & ~O_ACCMODE) | O_WRONLY;
+		file->f_mode &= ~(FMODE_READ | FMODE_CAN_READ | FMODE_PREAD);
+	}
+}
+
 static int memfd_luo_retrieve(struct liveupdate_file_op_args *args)
 {
 	struct memfd_luo_folio_ser *folios_ser;
@@ -527,6 +545,11 @@ static int memfd_luo_retrieve(struct liveupdate_file_op_args *args)
 
 	/* Make sure the file only has seals supported by this version. */
 	if (ser->seals & ~MEMFD_LUO_ALL_SEALS) {
+		err = -EOPNOTSUPP;
+		goto free_ser;
+	}
+
+	if (ser->flags & ~MEMFD_LUO_ALL_FLAGS) {
 		err = -EOPNOTSUPP;
 		goto free_ser;
 	}
@@ -563,6 +586,8 @@ static int memfd_luo_retrieve(struct liveupdate_file_op_args *args)
 		if (err)
 			goto put_file;
 	}
+
+	memfd_luo_restore_mode(file, ser->flags);
 
 	args->file = file;
 	kho_restore_free(ser);
