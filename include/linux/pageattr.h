@@ -8,6 +8,8 @@
 
 #include <linux/pgtable.h>
 
+struct seq_file;
+
 /* The operations of set_memory_*() and set_direct_map_*_noflush() */
 enum cpa_op {
 	CPA_OP_RO,
@@ -97,5 +99,15 @@ static inline void arch_cpa_split_leaf(struct cpa_leaf *leaf, void *table)
 
 void cpa_flush_tlb_kernel_range(const struct cpa_flush_info *flush);
 void *cpa_alloc_pgtable(enum pgtable_level level, unsigned long addr);
+
+/*
+ * The direct map counters behind the DirectMap lines of /proc/meminfo. The
+ * architecture counts the leaves of @size that it maps (@nr > 0) and
+ * unmaps (@nr < 0), and the core counts the splits. arch_report_meminfo()
+ * shows the leaf sizes that the architecture maps with
+ * cpa_report_meminfo(), @sizes being a mask of their shifts.
+ */
+void direct_map_count_update(unsigned long size, long nr);
+void cpa_report_meminfo(struct seq_file *m, unsigned long sizes);
 
 #endif /* _LINUX_PAGEATTR_H */

@@ -21,12 +21,16 @@
  *
  * A hole fails the request before anything changes: callers change memory
  * that they own, and it has no holes.
+ *
+ * The architecture counts the leaves of the direct map that it maps and
+ * unmaps, and the core counts the splits.
  */
 #include <linux/highmem.h>
 #include <linux/mm.h>
 #include <linux/mutex.h>
 #include <linux/pageattr.h>
 #include <linux/pgalloc.h>
+#include <linux/seq_file.h>
 #include <linux/set_memory.h>
 #include <linux/vmalloc.h>
 #include <kunit/static_stub.h>
@@ -61,6 +65,44 @@ struct cpa_data {
  * another between its two walks.
  */
 static DEFINE_MUTEX(cpa_lock);
+
+/* The leaves of the direct map, by the shift of their size */
+static atomic_long_t direct_map_count[BITS_PER_LONG];
+
+void direct_map_count_update(unsigned long size, long nr)
+{
+	atomic_long_add(nr, &direct_map_count[ilog2(size)]);
+}
+
+#ifdef CONFIG_PROC_FS
+/* The name of the leaf size 1 << @shift: 4k, 64k, 2M, 1G */
+static void size_name(unsigned int shift, char *buf, size_t len)
+{
+	unsigned int order = shift - 10;
+	const char *unit = "kMGT";
+
+	while (order >= 10 && unit[1]) {
+		order -= 10;
+		unit++;
+	}
+
+	snprintf(buf, len, "%lu%c", 1UL << order, *unit);
+}
+
+void cpa_report_meminfo(struct seq_file *m, unsigned long sizes)
+{
+	char size[24], name[40];
+	unsigned int shift;
+	unsigned long nr;
+
+	for_each_set_bit(shift, &sizes, BITS_PER_LONG) {
+		size_name(shift, size, sizeof(size));
+		snprintf(name, sizeof(name), "DirectMap%s:", size);
+		nr = atomic_long_read(&direct_map_count[shift]);
+		seq_printf(m, "%-16s%8lu kB\n", name, nr << (shift - 10));
+	}
+}
+#endif
 
 /*
  * Look up the leaf that maps @addr. An entry that isn't empty is a leaf if
@@ -168,6 +210,42 @@ void *cpa_alloc_pgtable(enum pgtable_level level, unsigned long addr)
 	}
 }
 
+/* The direct map address of @pfn, or 0 if the direct map doesn't have it */
+static unsigned long direct_map_addr(unsigned long pfn)
+{
+	struct page *page;
+
+	if (!pfn_valid(pfn))
+		return 0;
+
+	page = pfn_to_page(pfn);
+	if (PageHighMem(page))
+		return 0;
+
+	return (unsigned long)page_address(page);
+}
+
+/* A split replaced @leaf with a table of leaves one level down */
+static void direct_map_count_split(const struct cpa_leaf *leaf)
+{
+	unsigned long size = pgtable_level_size(leaf->level - 1);
+
+	if (direct_map_addr(leaf->pfn) != leaf->addr)
+		return;
+
+	direct_map_count_update(leaf->size, -1);
+	direct_map_count_update(size, leaf->size / size);
+
+	/* splits while the kernel boots are expected */
+	if (system_state != SYSTEM_RUNNING)
+		return;
+
+	if (leaf->level == PGTABLE_LEVEL_PMD)
+		count_vm_event(DIRECT_MAP_LEVEL2_SPLIT);
+	else if (leaf->level == PGTABLE_LEVEL_PUD)
+		count_vm_event(DIRECT_MAP_LEVEL3_SPLIT);
+}
+
 /* Replace @leaf with a table of smaller leaves */
 static int split_leaf(const struct cpa_data *cpa, struct cpa_leaf *leaf)
 {
@@ -182,6 +260,7 @@ static int split_leaf(const struct cpa_data *cpa, struct cpa_leaf *leaf)
 
 	arch_cpa_split_leaf(leaf, table);
 	cpa->flush->splits++;
+	direct_map_count_split(leaf);
 
 	return 0;
 }
@@ -228,7 +307,6 @@ static bool find_alias(const struct cpa_data *cpa, const struct cpa_leaf *leaf,
 	const struct cpa_masks *masks = &cpa->req->alias_masks;
 	unsigned long addr = max(leaf->addr, cpa->start);
 	unsigned long pfn, start;
-	struct page *page;
 
 	if (cpa->flags & CPA_ST_ALIAS)
 		return false;
@@ -236,14 +314,9 @@ static bool find_alias(const struct cpa_data *cpa, const struct cpa_leaf *leaf,
 		return false;
 
 	pfn = leaf->pfn + ((addr - leaf->addr) >> PAGE_SHIFT);
-	if (!pfn_valid(pfn))
+	start = direct_map_addr(pfn);
+	if (!start)
 		return false;
-
-	page = pfn_to_page(pfn);
-	if (PageHighMem(page))
-		return false;
-
-	start = (unsigned long)page_address(page);
 	if (start == addr)
 		return false;
 
