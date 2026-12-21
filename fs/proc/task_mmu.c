@@ -2985,6 +2985,9 @@ static int pagemap_scan_hugetlb_hole_wp(struct vm_area_struct *vma,
 	pte_t pte;
 
 	for (addr = ALIGN_DOWN(addr, psize); addr < end; addr += psize) {
+		if (fatal_signal_pending(current))
+			return -EINTR;
+
 		ptep = huge_pte_alloc(mm, vma, addr, psize);
 		if (!ptep)
 			return -ENOMEM;
