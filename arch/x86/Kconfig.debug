@@ -161,7 +161,8 @@ config CPA_DEBUG
 	bool "CPA self-test code"
 	depends on DEBUG_KERNEL
 	help
-	  Do change_page_attr() self-tests every 30 seconds.
+	  Make the kernel read-only data writable and read-only again after
+	  mark_rodata_ro() made it read-only.
 
 config DEBUG_ENTRY
 	bool "Debug low-level entry code"
