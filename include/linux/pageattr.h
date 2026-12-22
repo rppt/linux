@@ -29,6 +29,13 @@ struct cpa_masks {
 	pgprot_t	clr;
 };
 
+/* A mapping of @nr_pages from @pfn at @addr */
+struct cpa_alias {
+	unsigned long	addr;
+	unsigned long	pfn;
+	unsigned long	nr_pages;
+};
+
 /* What the core needs to know about the architecture */
 struct cpa_arch_info {
 	/*
@@ -41,6 +48,12 @@ struct cpa_arch_info {
 	 * shifts, for the DirectMap lines of /proc/meminfo
 	 */
 	unsigned long		direct_map_sizes;
+	/*
+	 * The mappings that requests change along with their range, like the
+	 * direct map and a mapping of the kernel image outside of it
+	 */
+	const struct cpa_alias	*aliases;
+	unsigned int		nr_aliases;
 };
 
 /*
@@ -64,7 +77,7 @@ struct cpa_flush_info {
 	/* the changed leaves of the range; empty when the caller flushes */
 	unsigned long	start;
 	unsigned long	end;
-	/* the changed leaves of the direct map aliases */
+	/* the changed leaves of the aliases */
 	unsigned long	alias_start;
 	unsigned long	alias_end;
 	/* the number of large pages split */

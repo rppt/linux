@@ -15,9 +15,10 @@
  *
  * So a request changes either all of its range or nothing.
  *
- * Memory mapped outside the direct map, in vmalloc space or in the kernel
- * image, has an alias in the direct map. Both walks visit the aliases of
- * the range too, and the aliases follow only the write permission.
+ * The same memory may be mapped more than once, like in vmalloc space and
+ * in the direct map. The architecture describes such aliases, and both
+ * walks visit the aliases of the range too. The aliases follow only the
+ * write permission.
  *
  * A hole fails the request before anything changes: callers change memory
  * that they own, and it has no holes.
@@ -53,7 +54,7 @@ struct cpa_request {
 };
 
 /* Request state */
-#define CPA_ST_ALIAS		BIT(0)	/* walking a direct map alias */
+#define CPA_ST_ALIAS		BIT(0)	/* walking an alias */
 
 /* What the core keeps while it walks a request */
 struct cpa_data {
@@ -71,7 +72,7 @@ struct cpa_data {
 static DEFINE_MUTEX(cpa_lock);
 
 static struct cpa_arch_info *cpa_info __ro_after_init;
-/* The masks of each op for the direct map aliases */
+/* The masks of each op for the aliases */
 static struct cpa_masks op_alias_masks[CPA_OP_NR] __ro_after_init;
 
 /* The leaves of the direct map, by the shift of their size */
@@ -367,19 +368,43 @@ static void update_leaf(const struct cpa_data *cpa, struct cpa_leaf *leaf)
 }
 
 /*
- * Find the direct map alias of the part of @leaf that @cpa visits, and set
- * up @alias to walk it.
+ * The start of alias @i of the @nr pages from @pfn, and the part of them
+ * that it maps.
+ *
+ * Return: 0 if the alias maps none of them.
+ */
+static unsigned long alias_start(unsigned int i, unsigned long *pfn,
+				 unsigned long *nr)
+{
+	const struct cpa_alias *alias = &cpa_info->aliases[i];
+	unsigned long first, last;
+
+	first = max(*pfn, alias->pfn);
+	last = min(*pfn + *nr, alias->pfn + alias->nr_pages);
+	if (first >= last)
+		return 0;
+
+	*pfn = first;
+	*nr = last - first;
+
+	return alias->addr + ((first - alias->pfn) << PAGE_SHIFT);
+}
+
+/*
+ * Find alias @i of the part of @leaf that @cpa visits, and set up @alias to
+ * walk it.
  *
  * Return: false if @cpa walks an alias already, the request leaves the
- * aliases alone, or there is no alias.
+ * aliases alone, or there is no such alias.
  */
 static bool find_alias(const struct cpa_data *cpa, const struct cpa_leaf *leaf,
-		       struct cpa_data *alias)
+		       unsigned int i, struct cpa_data *alias)
 {
 	unsigned long end = min(leaf->addr + leaf->size, cpa->end);
 	const struct cpa_masks *masks = &cpa->req->alias_masks;
 	unsigned long addr = max(leaf->addr, cpa->start);
-	unsigned long pfn, start;
+	unsigned long nr = (end - addr) >> PAGE_SHIFT;
+	unsigned long pfn, first, start;
 
 	if (cpa->flags & CPA_ST_ALIAS)
 		return false;
@@ -387,15 +412,17 @@ static bool find_alias(const struct cpa_data *cpa, const struct cpa_leaf *leaf,
 		return false;
 
 	pfn = leaf->pfn + ((addr - leaf->addr) >> PAGE_SHIFT);
-	start = direct_map_addr(pfn);
+	first = pfn;
+	start = alias_start(i, &first, &nr);
 	if (!start)
 		return false;
-	if (start == addr)
+	/* the range is in this alias itself */
+	if (start == addr + ((first - pfn) << PAGE_SHIFT))
 		return false;
 
 	*alias = *cpa;
 	alias->start = start;
-	alias->end = start + end - addr;
+	alias->end = start + (nr << PAGE_SHIFT);
 	alias->flags |= CPA_ST_ALIAS;
 
 	return true;
@@ -406,6 +433,7 @@ static int split_range(const struct cpa_data *cpa)
 	unsigned long addr = cpa->start;
 	struct cpa_data alias;
 	struct cpa_leaf leaf;
+	unsigned int i;
 	int ret;
 
 	while (addr < cpa->end) {
@@ -420,7 +448,9 @@ static int split_range(const struct cpa_data *cpa)
 			continue;
 		}
 
-		if (find_alias(cpa, &leaf, &alias)) {
+		for (i = 0; i < cpa_info->nr_aliases; i++) {
+			if (!find_alias(cpa, &leaf, i, &alias))
+				continue;
 			ret = split_range(&alias);
 			if (ret)
 				return ret;
@@ -437,6 +467,7 @@ static void update_range(const struct cpa_data *cpa)
 	unsigned long addr = cpa->start;
 	struct cpa_data alias;
 	struct cpa_leaf leaf;
+	unsigned int i;
 
 	while (addr < cpa->end) {
 		/* the split walk failed on holes */
@@ -447,8 +478,10 @@ static void update_range(const struct cpa_data *cpa)
 
 		update_leaf(cpa, &leaf);
 
-		if (find_alias(cpa, &leaf, &alias))
-			update_range(&alias);
+		for (i = 0; i < cpa_info->nr_aliases; i++) {
+			if (find_alias(cpa, &leaf, i, &alias))
+				update_range(&alias);
+		}
 
 		addr = leaf.addr + leaf.size;
 	}
@@ -573,7 +606,7 @@ void __init cpa_init(void)
 {
 	struct cpa_arch_info *info = cpa_arch_setup();
 
-	/* The direct map alias follows only the write permission */
+	/* The aliases follow only the write permission */
 	op_alias_masks[CPA_OP_RO] = info->masks[CPA_OP_RO];
 	op_alias_masks[CPA_OP_ROX] = info->masks[CPA_OP_RO];
 	op_alias_masks[CPA_OP_RW] = info->masks[CPA_OP_RW];

@@ -31,6 +31,8 @@ static struct cpa_arch_info cpa_info __ro_after_init = {
 	},
 };
 
+static struct cpa_alias linear_map __ro_after_init;
+
 struct cpa_arch_info * __init cpa_arch_setup(void)
 {
 	/* The leaf sizes that best_map_size() maps the linear map with */
@@ -39,6 +41,13 @@ struct cpa_arch_info * __init cpa_arch_setup(void)
 		cpa_info.direct_map_sizes |= BIT(PMD_SHIFT);
 	if (pgtable_l4_enabled())
 		cpa_info.direct_map_sizes |= BIT(PUD_SHIFT);
+
+	/* All of the linear map, with room for hotplugged memory */
+	linear_map.addr = PAGE_OFFSET;
+	linear_map.pfn = PFN_DOWN(__pa(PAGE_OFFSET));
+	linear_map.nr_pages = KERN_VIRT_SIZE >> PAGE_SHIFT;
+	cpa_info.aliases = &linear_map;
+	cpa_info.nr_aliases = 1;
 
 	return &cpa_info;
 }
