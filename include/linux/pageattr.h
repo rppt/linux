@@ -76,6 +76,7 @@ struct cpa_leaf {
 #define CPA_REQ_NOFLUSH		BIT(0)	/* the caller flushes the TLB */
 #define CPA_REQ_SPLIT		BIT(1)	/* split to the smallest leaves */
 #define CPA_REQ_SKIP_HOLES	BIT(2)	/* skip holes instead of failing */
+#define CPA_REQ_COLLAPSE	BIT(3)	/* collapse the range afterwards */
 
 /*
  * What the caller asks for. The architecture makes requests of its own for
@@ -149,6 +150,16 @@ static inline pgprot_t arch_cpa_allowed_prot(const struct cpa_leaf *leaf,
 					     pgprot_t prot)
 {
 	return prot;
+}
+#endif
+
+/*
+ * Make the leaves from @start to @end large again where they can be, after
+ * a CPA_REQ_COLLAPSE request changed them. set_memory_rox() asks for it.
+ */
+#ifndef arch_cpa_collapse
+static inline void arch_cpa_collapse(unsigned long start, unsigned long end)
+{
 }
 #endif
 

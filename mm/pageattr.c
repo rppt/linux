@@ -543,6 +543,8 @@ int change_page_attr(const struct cpa_request *req)
 	if (flush.start < flush.end || flush.alias_start < flush.alias_end ||
 	    flush.splits)
 		arch_cpa_flush(&flush);
+	if (!ret && (req->flags & CPA_REQ_COLLAPSE))
+		arch_cpa_collapse(cpa.start, cpa.end);
 	mutex_unlock(&cpa_lock);
 
 	return ret;
@@ -556,6 +558,7 @@ static int set_memory_op(unsigned long addr, unsigned long numpages,
 		.numpages = numpages,
 		.masks = cpa_info->masks[op],
 		.alias_masks = op_alias_masks[op],
+		.flags = op == CPA_OP_ROX ? CPA_REQ_COLLAPSE : 0,
 	};
 
 	/* unused kmaps and lazily freed vmap areas are aliases too */
