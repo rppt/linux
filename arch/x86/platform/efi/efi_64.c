@@ -151,6 +151,323 @@ void efi_sync_low_kernel_mappings(void)
 }
 
 /*
+ * The EFI page tables change only at boot, before SMP, and efi_mm isn't the
+ * current mm then: there is nothing to lock, and __flush_tlb_all() flushes
+ * the only CPU there is.
+ *
+ * A request changes the bits in @set and @clr where its range is mapped,
+ * splitting the large pages it covers only in part. With @populate, it
+ * also maps the holes with the largest pages that fit.
+ */
+struct efi_map_request {
+	pgprot_t	set;
+	pgprot_t	clr;
+	unsigned long	addr;
+	/* the pfn mapped at @addr */
+	u64		pfn;
+	bool		populate;
+	/* the prot of a new page in a hole */
+	pgprot_t	hole;
+};
+
+/* @prot is in the 4K format */
+static pgprot_t __init efi_req_prot(const struct efi_map_request *req,
+				    pgprot_t prot)
+{
+	return __pgprot((pgprot_val(prot) & ~pgprot_val(req->clr)) |
+			pgprot_val(req->set));
+}
+
+/* A large leaf from @prot in the 4K format */
+static pteval_t __init efi_large_leaf(u64 pfn, pgprot_t prot)
+{
+	return pte_val(pfn_pte(pfn, pgprot_4k_2_large(prot)));
+}
+
+static u64 __init efi_req_pfn(const struct efi_map_request *req,
+			      unsigned long addr)
+{
+	return req->pfn + ((addr - req->addr) >> PAGE_SHIFT);
+}
+
+/* Whether a single leaf of @size maps the hole from @addr to @next */
+static bool __init efi_hole_fits_leaf(const struct efi_map_request *req,
+				      unsigned long addr, unsigned long next,
+				      unsigned long size)
+{
+	if (next - addr != size)
+		return false;
+	if (size == PUD_SIZE && !boot_cpu_has(X86_FEATURE_GBPAGES))
+		return false;
+
+	return IS_ALIGNED(efi_req_pfn(req, addr), size >> PAGE_SHIFT);
+}
+
+/*
+ * Populate an entry that is a hole or a large leaf with a table that maps
+ * what the entry did. These are kernel tables, without _PAGE_USER: with PTI,
+ * a top level entry with _PAGE_USER would be NX, see __pti_set_user_pgtbl().
+ */
+static int __init efi_pmd_populate(pmd_t *pmd)
+{
+	pgprot_t prot = pgprot_large_2_4k(pmd_pgprot(*pmd));
+	u64 pfn = pmd_pfn(*pmd);
+	pte_t *pte;
+	int i;
+
+	pte = pte_alloc_one_kernel(&init_mm);
+	if (!pte)
+		return -ENOMEM;
+
+	if (!pmd_none(*pmd)) {
+		prot = pgprot_clear_protnone_bits(prot);
+		for (i = 0; i < PTRS_PER_PTE; i++)
+			set_pte(pte + i, pfn_pte(pfn + i, prot));
+	}
+	set_pmd(pmd, __pmd(__pa(pte) | _KERNPG_TABLE));
+
+	return 0;
+}
+
+static int __init efi_pud_populate(pud_t *pud)
+{
+	pgprot_t prot = pgprot_large_2_4k(pud_pgprot(*pud));
+	u64 pfn = pud_pfn(*pud);
+	pteval_t val;
+	pmd_t *pmd;
+	int i;
+
+	pmd = pmd_alloc_one(&init_mm, 0);
+	if (!pmd)
+		return -ENOMEM;
+
+	if (!pud_none(*pud)) {
+		for (i = 0; i < PTRS_PER_PMD; i++) {
+			val = efi_large_leaf(pfn + i * PTRS_PER_PTE, prot);
+			set_pmd(pmd + i, __pmd(val));
+		}
+	}
+	set_pud(pud, __pud(__pa(pmd) | _KERNPG_TABLE));
+
+	return 0;
+}
+
+static int __init efi_p4d_populate(p4d_t *p4d)
+{
+	pud_t *pud = pud_alloc_one(&init_mm, 0);
+
+	if (!pud)
+		return -ENOMEM;
+
+	set_p4d(p4d, __p4d(__pa(pud) | _KERNPG_TABLE));
+
+	return 0;
+}
+
+static int __init efi_pgd_populate(pgd_t *pgd)
+{
+	p4d_t *p4d = p4d_alloc_one(&init_mm, 0);
+
+	if (!p4d)
+		return -ENOMEM;
+
+	set_pgd(pgd, __pgd(__pa(p4d) | _KERNPG_TABLE));
+
+	return 0;
+}
+
+static void __init efi_change_pte_range(const struct efi_map_request *req,
+					pmd_t *pmd, unsigned long addr,
+					unsigned long end)
+{
+	pte_t *pte = pte_offset_kernel(pmd, addr);
+	pgprot_t prot;
+	u64 pfn;
+
+	for (; addr < end; addr += PAGE_SIZE, pte++) {
+		if (!pte_none(*pte)) {
+			prot = efi_req_prot(req, pte_pgprot(*pte));
+			pfn = pte_pfn(*pte);
+		} else if (req->populate) {
+			prot = req->hole;
+			pfn = efi_req_pfn(req, addr);
+		} else {
+			continue;
+		}
+
+		set_pte(pte, pfn_pte(pfn, pgprot_clear_protnone_bits(prot)));
+	}
+}
+
+static int __init efi_change_pmd_range(const struct efi_map_request *req,
+				       pud_t *pud, unsigned long addr,
+				       unsigned long end)
+{
+	pmd_t *pmd = pmd_offset(pud, addr);
+	unsigned long next;
+	pgprot_t prot;
+	pteval_t val;
+	u64 pfn;
+	int ret;
+
+	for (; addr < end; addr = next, pmd++) {
+		next = pmd_addr_end(addr, end);
+
+		if (pmd_none(*pmd)) {
+			if (!req->populate)
+				continue;
+			if (efi_hole_fits_leaf(req, addr, next, PMD_SIZE)) {
+				pfn = efi_req_pfn(req, addr);
+				val = efi_large_leaf(pfn, req->hole);
+				set_pmd(pmd, __pmd(val));
+				continue;
+			}
+			ret = efi_pmd_populate(pmd);
+			if (ret)
+				return ret;
+		} else if (pmd_leaf(*pmd) || !pmd_present(*pmd)) {
+			if (next - addr == PMD_SIZE) {
+				prot = pgprot_large_2_4k(pmd_pgprot(*pmd));
+				prot = efi_req_prot(req, prot);
+				val = efi_large_leaf(pmd_pfn(*pmd), prot);
+				set_pmd(pmd, __pmd(val));
+				continue;
+			}
+			ret = efi_pmd_populate(pmd);
+			if (ret)
+				return ret;
+		}
+
+		efi_change_pte_range(req, pmd, addr, next);
+	}
+
+	return 0;
+}
+
+static int __init efi_change_pud_range(const struct efi_map_request *req,
+				       p4d_t *p4d, unsigned long addr,
+				       unsigned long end)
+{
+	pud_t *pud = pud_offset(p4d, addr);
+	unsigned long next;
+	pgprot_t prot;
+	pteval_t val;
+	u64 pfn;
+	int ret;
+
+	for (; addr < end; addr = next, pud++) {
+		next = pud_addr_end(addr, end);
+
+		if (pud_none(*pud)) {
+			if (!req->populate)
+				continue;
+			if (efi_hole_fits_leaf(req, addr, next, PUD_SIZE)) {
+				pfn = efi_req_pfn(req, addr);
+				val = efi_large_leaf(pfn, req->hole);
+				set_pud(pud, __pud(val));
+				continue;
+			}
+			ret = efi_pud_populate(pud);
+			if (ret)
+				return ret;
+		} else if (pud_leaf(*pud) || !pud_present(*pud)) {
+			if (next - addr == PUD_SIZE) {
+				prot = pgprot_large_2_4k(pud_pgprot(*pud));
+				prot = efi_req_prot(req, prot);
+				val = efi_large_leaf(pud_pfn(*pud), prot);
+				set_pud(pud, __pud(val));
+				continue;
+			}
+			ret = efi_pud_populate(pud);
+			if (ret)
+				return ret;
+		}
+
+		ret = efi_change_pmd_range(req, pud, addr, next);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+static int __init efi_change_pages(const struct efi_map_request *req,
+				   unsigned long numpages)
+{
+	unsigned long end = req->addr + (numpages << PAGE_SHIFT);
+	unsigned long addr = req->addr;
+	unsigned long next;
+	int ret = 0;
+	p4d_t *p4d;
+	pgd_t *pgd;
+
+	WARN_ONCE(num_online_cpus() > 1, "Don't call after initializing SMP");
+
+	/* There are no leaves above PUD */
+	for (; addr < end; addr = next) {
+		next = p4d_addr_end(addr, end);
+
+		pgd = pgd_offset_pgd(efi_mm.pgd, addr);
+		if (pgd_none(*pgd)) {
+			if (!req->populate)
+				continue;
+			ret = efi_pgd_populate(pgd);
+			if (ret)
+				break;
+		}
+
+		p4d = p4d_offset(pgd, addr);
+		if (p4d_none(*p4d)) {
+			if (!req->populate)
+				continue;
+			ret = efi_p4d_populate(p4d);
+			if (ret)
+				break;
+		}
+
+		ret = efi_change_pud_range(req, p4d, addr, next);
+		if (ret)
+			break;
+	}
+
+	__flush_tlb_all();
+
+	return ret;
+}
+
+int __init efi_map_pages(u64 pfn, unsigned long address,
+			 unsigned long numpages, unsigned long page_flags)
+{
+	struct efi_map_request req = {
+		.set = __pgprot(_PAGE_PRESENT | page_flags),
+		.clr = __pgprot(~page_flags & (_PAGE_NX|_PAGE_RW|_PAGE_DIRTY)),
+		.addr = address,
+		.pfn = pfn,
+		.populate = true,
+	};
+
+	if (!(__supported_pte_mask & _PAGE_NX))
+		return -EINVAL;
+
+	if (!(page_flags & _PAGE_ENC))
+		req.clr = pgprot_encrypted(req.clr);
+
+	req.hole = efi_req_prot(&req, __pgprot(_KERNPG_TABLE));
+
+	return efi_change_pages(&req, numpages);
+}
+
+int __init efi_unmap_pages(unsigned long address, unsigned long numpages)
+{
+	struct efi_map_request req = {
+		.clr = __pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_DIRTY),
+		.addr = address,
+	};
+
+	return efi_change_pages(&req, numpages);
+}
+
+/*
  * Wrapper for slow_virt_to_phys() that handles NULL addresses.
  */
 static inline phys_addr_t
@@ -182,7 +499,6 @@ int __init efi_setup_page_tables(unsigned long pa_memmap, unsigned num_pages)
 	unsigned long pfn, text, pf, rodata, tramp;
 	struct page *page;
 	unsigned npages;
-	pgd_t *pgd = efi_mm.pgd;
 
 	/*
 	 * It can happen that the physical address of new_memmap lands in memory
@@ -192,7 +508,7 @@ int __init efi_setup_page_tables(unsigned long pa_memmap, unsigned num_pages)
 	 */
 	pfn = pa_memmap >> PAGE_SHIFT;
 	pf = _PAGE_NX | _PAGE_RW | _PAGE_ENC;
-	if (kernel_map_pages_in_pgd(pgd, pfn, pa_memmap, num_pages, pf)) {
+	if (efi_map_pages(pfn, pa_memmap, num_pages, pf)) {
 		pr_err("Error ident-mapping new memmap (0x%lx)!\n", pa_memmap);
 		return 1;
 	}
@@ -208,7 +524,7 @@ int __init efi_setup_page_tables(unsigned long pa_memmap, unsigned num_pages)
 	 * as trim_bios_range() will reserve the first page and isolate it away
 	 * from memory allocators anyway.
 	 */
-	if (kernel_map_pages_in_pgd(pgd, 0x0, 0x0, 1, pf)) {
+	if (efi_map_pages(0x0, 0x0, 1, pf)) {
 		pr_err("Failed to create 1:1 mapping for the first page!\n");
 		return 1;
 	}
@@ -217,7 +533,7 @@ int __init efi_setup_page_tables(unsigned long pa_memmap, unsigned num_pages)
 	 * When SEV-ES is active, the GHCB as set by the kernel will be used
 	 * by firmware. Create a 1:1 unencrypted mapping for each GHCB.
 	 */
-	if (sev_es_efi_map_ghcbs_cas(pgd)) {
+	if (sev_es_efi_map_ghcbs_cas()) {
 		pr_err("Failed to create 1:1 mapping for the GHCBs and CAs!\n");
 		return 1;
 	}
@@ -242,7 +558,7 @@ int __init efi_setup_page_tables(unsigned long pa_memmap, unsigned num_pages)
 	npages = (_etext - _text) >> PAGE_SHIFT;
 	text = __pa(_text);
 
-	if (kernel_unmap_pages_in_pgd(pgd, text, npages)) {
+	if (efi_unmap_pages(text, npages)) {
 		pr_err("Failed to unmap kernel text 1:1 mapping\n");
 		return 1;
 	}
@@ -252,7 +568,7 @@ int __init efi_setup_page_tables(unsigned long pa_memmap, unsigned num_pages)
 	pfn = rodata >> PAGE_SHIFT;
 
 	pf = _PAGE_NX | _PAGE_ENC;
-	if (kernel_map_pages_in_pgd(pgd, pfn, rodata, npages, pf)) {
+	if (efi_map_pages(pfn, rodata, npages, pf)) {
 		pr_err("Failed to map kernel rodata 1:1\n");
 		return 1;
 	}
@@ -261,7 +577,7 @@ int __init efi_setup_page_tables(unsigned long pa_memmap, unsigned num_pages)
 	pfn = tramp >> PAGE_SHIFT;
 
 	pf = _PAGE_ENC;
-	if (kernel_map_pages_in_pgd(pgd, pfn, tramp, 1, pf)) {
+	if (efi_map_pages(pfn, tramp, 1, pf)) {
 		pr_err("Failed to map mixed mode return trampoline\n");
 		return 1;
 	}
@@ -273,7 +589,6 @@ static void __init __map_region(efi_memory_desc_t *md, u64 va)
 {
 	unsigned long flags = _PAGE_RW;
 	unsigned long pfn;
-	pgd_t *pgd = efi_mm.pgd;
 
 	/*
 	 * EFI_RUNTIME_SERVICES_CODE regions typically cover PE/COFF
@@ -299,7 +614,7 @@ static void __init __map_region(efi_memory_desc_t *md, u64 va)
 		flags |= _PAGE_ENC;
 
 	pfn = md->phys_addr >> PAGE_SHIFT;
-	if (kernel_map_pages_in_pgd(pgd, pfn, va, md->num_pages, flags))
+	if (efi_map_pages(pfn, va, md->num_pages, flags))
 		pr_warn("Error mapping PA 0x%llx -> VA 0x%llx!\n",
 			   md->phys_addr, va);
 }
@@ -371,18 +686,17 @@ void __init parse_efi_setup(u64 phys_addr, u32 data_len)
 static int __init efi_update_mappings(efi_memory_desc_t *md, unsigned long pf)
 {
 	unsigned long pfn;
-	pgd_t *pgd = efi_mm.pgd;
 	int err1, err2;
 
 	/* Update the 1:1 mapping */
 	pfn = md->phys_addr >> PAGE_SHIFT;
-	err1 = kernel_map_pages_in_pgd(pgd, pfn, md->phys_addr, md->num_pages, pf);
+	err1 = efi_map_pages(pfn, md->phys_addr, md->num_pages, pf);
 	if (err1) {
 		pr_err("Error while updating 1:1 mapping PA 0x%llx -> VA 0x%llx!\n",
 			   md->phys_addr, md->virt_addr);
 	}
 
-	err2 = kernel_map_pages_in_pgd(pgd, pfn, md->virt_addr, md->num_pages, pf);
+	err2 = efi_map_pages(pfn, md->virt_addr, md->num_pages, pf);
 	if (err2) {
 		pr_err("Error while updating VA mapping PA 0x%llx -> VA 0x%llx!\n",
 			   md->phys_addr, md->virt_addr);

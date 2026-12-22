@@ -492,14 +492,42 @@ static inline pteval_t pte_flags(pte_t pte)
 
 unsigned long cachemode2protval(enum page_cache_mode pcm);
 
+static inline pgprot_t pgprot_clear_protnone_bits(pgprot_t prot)
+{
+	/*
+	 * _PAGE_GLOBAL means "global page" for present PTEs.
+	 * But, it is also used to indicate _PAGE_PROTNONE
+	 * for non-present PTEs.
+	 *
+	 * This ensures that a _PAGE_GLOBAL PTE going from
+	 * present to non-present is not confused as
+	 * _PAGE_PROTNONE.
+	 */
+	if (!(pgprot_val(prot) & _PAGE_PRESENT))
+		pgprot_val(prot) &= ~_PAGE_GLOBAL;
+
+	return prot;
+}
+
 static inline pgprotval_t protval_4k_2_large(pgprotval_t val)
 {
 	return (val & ~(_PAGE_PAT | _PAGE_PAT_LARGE)) |
 		((val & _PAGE_PAT) << (_PAGE_BIT_PAT_LARGE - _PAGE_BIT_PAT));
 }
+/*
+ * The protection of a large leaf from @pgprot in the 4K format. A large leaf
+ * that isn't present has no _PAGE_PSE, so that pmd_present() is false, and
+ * its pfn is in the PTE format, see pmd_pfn_mask(): make it with pfn_pte().
+ */
 static inline pgprot_t pgprot_4k_2_large(pgprot_t pgprot)
 {
-	return __pgprot(protval_4k_2_large(pgprot_val(pgprot)));
+	pgprotval_t val = protval_4k_2_large(pgprot_val(pgprot));
+
+	pgprot = pgprot_clear_protnone_bits(__pgprot(val));
+	if (pgprot_val(pgprot) & _PAGE_PRESENT)
+		pgprot_val(pgprot) |= _PAGE_PSE;
+
+	return pgprot;
 }
 static inline pgprotval_t protval_large_2_4k(pgprotval_t val)
 {
@@ -570,12 +598,6 @@ pte_t *lookup_address_in_pgd_attr(pgd_t *pgd, unsigned long address,
 				  unsigned int *level, bool *nx, bool *rw);
 extern pmd_t *lookup_pmd_address(unsigned long address);
 extern phys_addr_t slow_virt_to_phys(void *__address);
-extern int __init kernel_map_pages_in_pgd(pgd_t *pgd, u64 pfn,
-					  unsigned long address,
-					  unsigned numpages,
-					  unsigned long page_flags);
-extern int __init kernel_unmap_pages_in_pgd(pgd_t *pgd, unsigned long address,
-					    unsigned long numpages);
 #endif	/* !__ASSEMBLER__ */
 
 #endif /* _ASM_X86_PGTABLE_DEFS_H */

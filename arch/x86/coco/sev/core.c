@@ -29,6 +29,7 @@
 
 #include <asm/init.h>
 #include <asm/cpu_entry_area.h>
+#include <asm/efi.h>
 #include <asm/stacktrace.h>
 #include <asm/sev.h>
 #include <asm/insn-eval.h>
@@ -936,7 +937,7 @@ int __init sev_es_setup_ap_jump_table(struct real_mode_header *rmh)
  *
  * When running under SVSM the CA page is needed too, so map it as well.
  */
-int __init sev_es_efi_map_ghcbs_cas(pgd_t *pgd)
+int __init sev_es_efi_map_ghcbs_cas(void)
 {
 	unsigned long address, pflags, pflags_enc;
 	struct sev_es_runtime_data *data;
@@ -955,7 +956,7 @@ int __init sev_es_efi_map_ghcbs_cas(pgd_t *pgd)
 		address = __pa(&data->ghcb_page);
 		pfn = address >> PAGE_SHIFT;
 
-		if (kernel_map_pages_in_pgd(pgd, pfn, address, 1, pflags))
+		if (efi_map_pages(pfn, address, 1, pflags))
 			return 1;
 
 		if (snp_vmpl) {
@@ -964,7 +965,7 @@ int __init sev_es_efi_map_ghcbs_cas(pgd_t *pgd)
 				return 1;
 
 			pfn = address >> PAGE_SHIFT;
-			if (kernel_map_pages_in_pgd(pgd, pfn, address, 1, pflags_enc))
+			if (efi_map_pages(pfn, address, 1, pflags_enc))
 				return 1;
 		}
 	}
