@@ -139,6 +139,19 @@ static inline void arch_cpa_split_leaf(struct cpa_leaf *leaf, void *table)
 #endif
 
 int change_page_attr(const struct cpa_request *req);
+/*
+ * The part of @prot, the prot that a request wants for @leaf, that the
+ * architecture allows there. A large leaf that doesn't allow all of @prot
+ * is split, so that the smaller leaves can take what they allow.
+ */
+#ifndef arch_cpa_allowed_prot
+static inline pgprot_t arch_cpa_allowed_prot(const struct cpa_leaf *leaf,
+					     pgprot_t prot)
+{
+	return prot;
+}
+#endif
+
 void cpa_flush_tlb_kernel_range(const struct cpa_flush_info *flush);
 void *cpa_alloc_pgtable(enum pgtable_level level, unsigned long addr);
 

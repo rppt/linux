@@ -250,14 +250,20 @@ static pgprot_t cpa_req_prot(const struct cpa_data *cpa,
 static bool leaf_needs_split(const struct cpa_data *cpa,
 			     const struct cpa_leaf *leaf)
 {
+	pgprot_t prot;
+
 	if (leaf->level == PGTABLE_LEVEL_PTE)
 		return false;
 	if (cpa->req->flags & CPA_REQ_SPLIT)
 		return true;
-	if (!partial_leaf(cpa, leaf))
-		return false;
 
-	return pgprot_val(cpa_req_prot(cpa, leaf)) != pgprot_val(leaf->prot);
+	prot = cpa_req_prot(cpa, leaf);
+	if (pgprot_val(prot) == pgprot_val(leaf->prot))
+		return false;
+	if (partial_leaf(cpa, leaf))
+		return true;
+
+	return pgprot_val(arch_cpa_allowed_prot(leaf, prot)) != pgprot_val(prot);
 }
 
 /* The end of the hole at @addr, whose empty entry is at @level */
@@ -361,7 +367,7 @@ static void flush_info_update(const struct cpa_data *cpa,
 /* Update the permissions of @leaf */
 static void update_leaf(const struct cpa_data *cpa, struct cpa_leaf *leaf)
 {
-	pgprot_t prot = cpa_req_prot(cpa, leaf);
+	pgprot_t prot = arch_cpa_allowed_prot(leaf, cpa_req_prot(cpa, leaf));
 
 	if (pgprot_val(prot) == pgprot_val(leaf->prot)) {
 		leaf_stat_inc(leaf, LEAF_UNCHANGED);
