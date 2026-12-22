@@ -72,6 +72,23 @@ struct cpa_leaf {
 	pgprot_t		prot;
 };
 
+/* Request flags */
+#define CPA_REQ_NOFLUSH		BIT(0)	/* the caller flushes the TLB */
+#define CPA_REQ_SPLIT		BIT(1)	/* split to the smallest leaves */
+#define CPA_REQ_SKIP_HOLES	BIT(2)	/* skip holes instead of failing */
+
+/*
+ * What the caller asks for. The architecture makes requests of its own for
+ * what the generic ops don't cover.
+ */
+struct cpa_request {
+	unsigned long		addr;
+	unsigned long		numpages;
+	struct cpa_masks	masks;
+	struct cpa_masks	alias_masks;
+	unsigned int		flags;
+};
+
 /* What a request changed, for the TLB flush */
 struct cpa_flush_info {
 	/* the changed leaves of the range; empty when the caller flushes */
@@ -121,6 +138,7 @@ static inline void arch_cpa_split_leaf(struct cpa_leaf *leaf, void *table)
 }
 #endif
 
+int change_page_attr(const struct cpa_request *req);
 void cpa_flush_tlb_kernel_range(const struct cpa_flush_info *flush);
 void *cpa_alloc_pgtable(enum pgtable_level level, unsigned long addr);
 

@@ -21,7 +21,8 @@
  * write permission.
  *
  * A hole fails the request before anything changes: callers change memory
- * that they own, and it has no holes.
+ * that they own, and it has no holes. Only requests that the architecture
+ * makes for itself may skip holes.
  *
  * The architecture counts the leaves of the direct map that it maps and
  * unmaps, and the core counts the splits.
@@ -40,18 +41,6 @@
 #include <asm/tlbflush.h>
 
 #include "internal.h"
-
-/* Request flags */
-#define CPA_REQ_NOFLUSH		BIT(0)	/* the caller flushes the TLB */
-
-/* What the caller asks for */
-struct cpa_request {
-	unsigned long		addr;
-	unsigned long		numpages;
-	struct cpa_masks	masks;
-	struct cpa_masks	alias_masks;
-	unsigned int		flags;
-};
 
 /* Request state */
 #define CPA_ST_ALIAS		BIT(0)	/* walking an alias */
@@ -257,10 +246,28 @@ static pgprot_t cpa_req_prot(const struct cpa_data *cpa,
 			pgprot_val(masks->set));
 }
 
-static bool leaf_needs_update(const struct cpa_data *cpa,
-			      const struct cpa_leaf *leaf)
+/* The split walk splits @leaf */
+static bool leaf_needs_split(const struct cpa_data *cpa,
+			     const struct cpa_leaf *leaf)
 {
+	if (leaf->level == PGTABLE_LEVEL_PTE)
+		return false;
+	if (cpa->req->flags & CPA_REQ_SPLIT)
+		return true;
+	if (!partial_leaf(cpa, leaf))
+		return false;
+
 	return pgprot_val(cpa_req_prot(cpa, leaf)) != pgprot_val(leaf->prot);
+}
+
+/* The end of the hole at @addr, whose empty entry is at @level */
+static unsigned long hole_end(const struct cpa_data *cpa, unsigned long addr,
+			      enum pgtable_level level)
+{
+	unsigned long size = pgtable_level_size(level);
+	unsigned long next = (addr + size) & ~(size - 1);
+
+	return next - 1 < cpa->end - 1 ? next : cpa->end;
 }
 
 /* Allocate the table that replaces a leaf at @level */
@@ -437,10 +444,14 @@ static int split_range(const struct cpa_data *cpa)
 	int ret;
 
 	while (addr < cpa->end) {
-		if (!cpa_lookup_leaf(addr, &leaf))
-			return -EFAULT;
+		if (!cpa_lookup_leaf(addr, &leaf)) {
+			if (!(cpa->req->flags & CPA_REQ_SKIP_HOLES))
+				return -EFAULT;
+			addr = hole_end(cpa, addr, leaf.level);
+			continue;
+		}
 
-		if (partial_leaf(cpa, &leaf) && leaf_needs_update(cpa, &leaf)) {
+		if (leaf_needs_split(cpa, &leaf)) {
 			ret = split_leaf(cpa, &leaf);
 			if (ret)
 				return ret;
@@ -470,10 +481,11 @@ static void update_range(const struct cpa_data *cpa)
 	unsigned int i;
 
 	while (addr < cpa->end) {
-		/* the split walk failed on holes */
 		if (!cpa_lookup_leaf(addr, &leaf)) {
-			VM_WARN_ON_ONCE(1);
-			return;
+			/* the split walk failed on holes it didn't skip */
+			VM_WARN_ON_ONCE(!(cpa->req->flags & CPA_REQ_SKIP_HOLES));
+			addr = hole_end(cpa, addr, leaf.level);
+			continue;
 		}
 
 		update_leaf(cpa, &leaf);
@@ -495,7 +507,7 @@ void cpa_flush_tlb_kernel_range(const struct cpa_flush_info *flush)
 		flush_tlb_kernel_range(flush->alias_start, flush->alias_end);
 }
 
-static int change_page_attr(const struct cpa_request *req)
+int change_page_attr(const struct cpa_request *req)
 {
 	struct cpa_flush_info flush = {
 		.start = ULONG_MAX,
