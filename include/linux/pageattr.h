@@ -57,9 +57,12 @@ struct cpa_arch_info {
 };
 
 /*
- * A leaf: a PTE or a large page.
+ * A leaf: a PTE, a large page, or a group of contiguous entries that the
+ * architecture maps as one.
  *
- * @kpte points to the entry at @level, whatever its type is.
+ * @kpte points to the entry at @level, whatever its type is. For a group,
+ * the architecture's decode makes it point to the first entry and widens
+ * @addr and @size.
  * @prot has the format of a PTE at every level, without the pfn and
  * without the bits that tell a large page from a PTE.
  */
@@ -124,9 +127,10 @@ void arch_cpa_flush(const struct cpa_flush_info *flush);
 
 /*
  * Replace @leaf with @table, filled with entries that map the same memory
- * with the same prot. An architecture that can't split @leaf, or can't
- * split at all, returns false from arch_cpa_can_split(), and requests that
- * need the split fail.
+ * with the same prot. A group of contiguous entries that is one leaf gets
+ * no table, it splits into its entries. An architecture that can't split
+ * @leaf, or can't split at all, returns false from arch_cpa_can_split(),
+ * and requests that need the split fail.
  */
 #ifndef arch_cpa_can_split
 static inline bool arch_cpa_can_split(const struct cpa_leaf *leaf)

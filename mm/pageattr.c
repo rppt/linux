@@ -257,7 +257,7 @@ static bool leaf_needs_split(const struct cpa_data *cpa,
 {
 	pgprot_t prot;
 
-	if (leaf->level == PGTABLE_LEVEL_PTE)
+	if (leaf->size == PAGE_SIZE)
 		return false;
 	if (cpa->req->flags & CPA_REQ_SPLIT)
 		return true;
@@ -313,19 +313,24 @@ static unsigned long direct_map_addr(unsigned long pfn)
 	return (unsigned long)page_address(page);
 }
 
-/* A split replaced @leaf with a table of leaves one level down */
+/* A split replaced @leaf with smaller leaves of the same size */
 static void direct_map_count_split(const struct cpa_leaf *leaf)
 {
-	unsigned long size = pgtable_level_size(leaf->level - 1);
+	struct cpa_leaf split;
 
 	if (direct_map_addr(leaf->pfn) != leaf->addr)
 		return;
+	if (!cpa_lookup_leaf(leaf->addr, &split))
+		return;
 
 	direct_map_count_update(leaf->size, -1);
-	direct_map_count_update(size, leaf->size / size);
+	direct_map_count_update(split.size, leaf->size / split.size);
 
 	/* splits while the kernel boots are expected */
 	if (system_state != SYSTEM_RUNNING)
+		return;
+	/* a group split into its own entries */
+	if (split.level == leaf->level)
 		return;
 
 	if (leaf->level == PGTABLE_LEVEL_PMD)
@@ -334,17 +339,22 @@ static void direct_map_count_split(const struct cpa_leaf *leaf)
 		count_vm_event(DIRECT_MAP_LEVEL3_SPLIT);
 }
 
-/* Replace @leaf with a table of smaller leaves */
+/*
+ * Replace @leaf with smaller leaves: a table of them, or the entries of a
+ * group of contiguous entries, which need no table.
+ */
 static int split_leaf(const struct cpa_data *cpa, struct cpa_leaf *leaf)
 {
-	void *table;
+	void *table = NULL;
 
 	if (!arch_cpa_can_split(leaf))
 		return -EINVAL;
 
-	table = cpa_alloc_pgtable(leaf->level, leaf->addr);
-	if (!table)
-		return -ENOMEM;
+	if (leaf->size == pgtable_level_size(leaf->level)) {
+		table = cpa_alloc_pgtable(leaf->level, leaf->addr);
+		if (!table)
+			return -ENOMEM;
+	}
 
 	arch_cpa_split_leaf(leaf, table);
 	cpa->flush->splits++;
