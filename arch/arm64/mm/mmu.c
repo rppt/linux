@@ -22,6 +22,7 @@
 #include <linux/fs.h>
 #include <linux/io.h>
 #include <linux/mm.h>
+#include <linux/pageattr.h>
 #include <linux/vmalloc.h>
 #include <linux/set_memory.h>
 #include <linux/suspend.h>
@@ -804,6 +805,43 @@ static inline bool force_pte_mapping(void)
 
 static DEFINE_MUTEX(pgtable_split_lock);
 static bool linear_map_requires_bbml3;
+
+bool arch_cpa_can_split(const struct cpa_leaf *leaf)
+{
+	/*
+	 * Replacing a live leaf without break-before-make needs BBML3 on all
+	 * CPUs. While the boot CPU runs alone, its own support is enough.
+	 */
+	if (system_capabilities_finalized())
+		return system_supports_bbml3();
+
+	return num_online_cpus() == 1 && cpu_supports_bbml3();
+}
+
+/* A block splits into contiguous groups, which keep the TLB footprint low */
+void arch_cpa_split_leaf(struct cpa_leaf *leaf, void *table)
+{
+	guard(mutex)(&pgtable_split_lock);
+
+	switch (leaf->level) {
+	case PGTABLE_LEVEL_PTE:
+		split_contpte(leaf->kpte);
+		break;
+	case PGTABLE_LEVEL_PMD:
+		if (table)
+			__split_pmd(leaf->kpte, pmdp_get(leaf->kpte),
+				    virt_to_phys(table), true);
+		else
+			split_contpmd(leaf->kpte);
+		break;
+	case PGTABLE_LEVEL_PUD:
+		__split_pud(leaf->kpte, pudp_get(leaf->kpte),
+			    virt_to_phys(table), true);
+		break;
+	default:
+		WARN_ON_ONCE(1);
+	}
+}
 
 int split_kernel_leaf_mapping(unsigned long start, unsigned long end)
 {
