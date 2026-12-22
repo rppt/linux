@@ -1477,7 +1477,8 @@ static int cpa_process_alias(struct cpa_data *cpa)
 	 * and the physical address is inside the kernel map, we need
 	 * to touch the high mapped kernel as well:
 	 */
-	if (!within(vaddr, (unsigned long)_text, _brk_end) &&
+	if (!within(vaddr, (unsigned long)_text,
+		    roundup(_brk_end, PMD_SIZE)) &&
 	    __cpa_pfn_in_highmap(cpa->pfn)) {
 		unsigned long temp_cpa_vaddr = (cpa->pfn << PAGE_SHIFT) +
 					       __START_KERNEL_map - phys_base;
@@ -1496,11 +1497,10 @@ static int cpa_process_alias(struct cpa_data *cpa)
 		}
 
 		cpa->force_flush_all = 1;
-		/*
-		 * The high mapping range is imprecise, so ignore the
-		 * return value.
-		 */
-		__change_page_attr_set_clr(&alias_cpa, 0);
+
+		ret = __change_page_attr_set_clr(&alias_cpa, 0);
+		if (ret)
+			return ret;
 	}
 #endif
 
