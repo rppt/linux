@@ -233,6 +233,11 @@ static bool partial_leaf(const struct cpa_data *cpa,
 	return leaf->addr < cpa->start || leaf->addr + leaf->size > cpa->end;
 }
 
+static bool masks_empty(const struct cpa_masks *masks)
+{
+	return !pgprot_val(masks->set) && !pgprot_val(masks->clr);
+}
+
 /* The prot that the request wants for @leaf */
 static pgprot_t cpa_req_prot(const struct cpa_data *cpa,
 			     const struct cpa_leaf *leaf)
@@ -421,7 +426,7 @@ static bool find_alias(const struct cpa_data *cpa, const struct cpa_leaf *leaf,
 
 	if (cpa->flags & CPA_ST_ALIAS)
 		return false;
-	if (!pgprot_val(masks->set) && !pgprot_val(masks->clr))
+	if (masks_empty(masks))
 		return false;
 
 	pfn = leaf->pfn + ((addr - leaf->addr) >> PAGE_SHIFT);
@@ -528,6 +533,9 @@ int change_page_attr(const struct cpa_request *req)
 	int ret;
 
 	if (!req->numpages)
+		return 0;
+	if (masks_empty(&req->masks) && masks_empty(&req->alias_masks) &&
+	    !(req->flags & CPA_REQ_SPLIT))
 		return 0;
 	if (WARN_ON_ONCE(!cpa_info))
 		return -EINVAL;
