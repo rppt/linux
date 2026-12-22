@@ -383,11 +383,17 @@ void __init efi_reserve_boot_services(void)
  * (duplicate) 1:1 mappings were also created as a quirk for buggy firmware. So,
  * unmap both 1:1 and VA mappings.
  */
-static void __init efi_unmap_pages(efi_memory_desc_t *md)
+static void __init efi_unmap_region(efi_memory_desc_t *md)
 {
-	pgd_t *pgd = efi_mm.pgd;
 	u64 pa = md->phys_addr;
 	u64 va = md->virt_addr;
+
+	/*
+	 * 32-bit maps no boot services regions, see should_map_region(), and
+	 * has no EFI page tables to unmap them from.
+	 */
+	if (IS_ENABLED(CONFIG_X86_32))
+		return;
 
 	/*
 	 * EFI mixed mode has all RAM mapped to access arguments while making
@@ -397,10 +403,10 @@ static void __init efi_unmap_pages(efi_memory_desc_t *md)
 	if (efi_is_mixed())
 		return;
 
-	if (kernel_unmap_pages_in_pgd(pgd, pa, md->num_pages))
+	if (efi_unmap_pages(pa, md->num_pages))
 		pr_err("Failed to unmap 1:1 mapping for 0x%llx\n", pa);
 
-	if (kernel_unmap_pages_in_pgd(pgd, va, md->num_pages))
+	if (efi_unmap_pages(va, md->num_pages))
 		pr_err("Failed to unmap VA mapping for 0x%llx\n", va);
 }
 
@@ -453,7 +459,7 @@ void __init efi_unmap_boot_services(void)
 		 * code/data regions were mapped as a quirk for buggy firmware.
 		 * Unmap them from efi_pgd before freeing them up.
 		 */
-		efi_unmap_pages(md);
+		efi_unmap_region(md);
 
 		/*
 		 * Nasty quirk: if all sub-1MB memory is used for boot
