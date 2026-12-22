@@ -140,6 +140,11 @@ extern void efi_delete_dummy_variable(void);
 extern void efi_crash_gracefully_on_page_fault(unsigned long phys_addr,
 					       const struct pt_regs *regs);
 extern void efi_unmap_boot_services(void);
+extern int __init efi_map_pages(u64 pfn, unsigned long address,
+				unsigned long numpages,
+				unsigned long page_flags);
+extern int __init efi_unmap_pages(unsigned long address,
+				  unsigned long numpages);
 
 void arch_efi_call_virt_setup(void);
 void arch_efi_call_virt_teardown(void);
