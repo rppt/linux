@@ -69,6 +69,10 @@ struct cpa_data {
  */
 static DEFINE_MUTEX(cpa_lock);
 
+static struct cpa_arch_info *cpa_info __ro_after_init;
+/* The masks of each op for the direct map aliases */
+static struct cpa_masks op_alias_masks[CPA_OP_NR] __ro_after_init;
+
 /* The leaves of the direct map, by the shift of their size */
 static atomic_long_t direct_map_count[BITS_PER_LONG];
 
@@ -473,6 +477,8 @@ static int change_page_attr(const struct cpa_request *req)
 
 	if (!req->numpages)
 		return 0;
+	if (WARN_ON_ONCE(!cpa_info))
+		return -EINVAL;
 	if (WARN_ON_ONCE(!PAGE_ALIGNED(cpa.start) || cpa.end <= cpa.start))
 		return -EINVAL;
 
@@ -490,29 +496,14 @@ static int change_page_attr(const struct cpa_request *req)
 	return ret;
 }
 
-/* The direct map alias follows only the write permission */
-static struct cpa_masks alias_masks(enum cpa_op op)
-{
-	switch (op) {
-	case CPA_OP_RO:
-	case CPA_OP_ROX:
-		return arch_cpa_masks(CPA_OP_RO);
-	case CPA_OP_RW:
-	case CPA_OP_RW_NX:
-		return arch_cpa_masks(CPA_OP_RW);
-	default:
-		return (struct cpa_masks){ };
-	}
-}
-
 static int set_memory_op(unsigned long addr, unsigned long numpages,
 			 enum cpa_op op)
 {
 	struct cpa_request req = {
 		.addr = addr,
 		.numpages = numpages,
-		.masks = arch_cpa_masks(op),
-		.alias_masks = alias_masks(op),
+		.masks = cpa_info->masks[op],
+		.alias_masks = op_alias_masks[op],
 	};
 
 	/* unused kmaps and lazily freed vmap areas are aliases too */
@@ -559,7 +550,7 @@ static int set_direct_map_op(struct page *page, unsigned int nr,
 	struct cpa_request req = {
 		.addr = (unsigned long)page_address(page),
 		.numpages = nr,
-		.masks = arch_cpa_masks(op),
+		.masks = cpa_info->masks[op],
 		.flags = CPA_REQ_NOFLUSH,
 	};
 
@@ -576,3 +567,16 @@ int set_direct_map_default_noflush(struct page *page, unsigned int nr)
 	return set_direct_map_op(page, nr, CPA_OP_DIRECT_MAP_DEFAULT);
 }
 #endif
+
+void __init cpa_init(void)
+{
+	struct cpa_arch_info *info = cpa_arch_setup();
+
+	/* The direct map alias follows only the write permission */
+	op_alias_masks[CPA_OP_RO] = info->masks[CPA_OP_RO];
+	op_alias_masks[CPA_OP_ROX] = info->masks[CPA_OP_RO];
+	op_alias_masks[CPA_OP_RW] = info->masks[CPA_OP_RW];
+	op_alias_masks[CPA_OP_RW_NX] = info->masks[CPA_OP_RW];
+
+	cpa_info = info;
+}

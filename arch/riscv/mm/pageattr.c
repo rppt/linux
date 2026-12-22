@@ -12,26 +12,29 @@
 #include <asm/set_memory.h>
 
 /* Kernel mappings are always readable */
-static const struct cpa_masks cpa_op_masks[CPA_OP_NR] = {
-	[CPA_OP_RO]	= { .set = __pgprot(_PAGE_READ),
-			    .clr = __pgprot(_PAGE_WRITE) },
-	[CPA_OP_RW]	= { .set = __pgprot(_PAGE_READ | _PAGE_WRITE) },
-	[CPA_OP_X]	= { .set = __pgprot(_PAGE_EXEC) },
-	[CPA_OP_NX]	= { .clr = __pgprot(_PAGE_EXEC) },
-	[CPA_OP_ROX]	= { .set = __pgprot(_PAGE_READ | _PAGE_EXEC),
-			    .clr = __pgprot(_PAGE_WRITE) },
-	[CPA_OP_RW_NX]	= { .set = __pgprot(_PAGE_READ | _PAGE_WRITE),
-			    .clr = __pgprot(_PAGE_EXEC) },
-	[CPA_OP_DIRECT_MAP_INVALID] = { .clr = __pgprot(_PAGE_PRESENT) },
-	[CPA_OP_DIRECT_MAP_DEFAULT] = { .set = __pgprot(_PAGE_PRESENT |
-							_PAGE_READ |
-							_PAGE_WRITE),
-					.clr = __pgprot(_PAGE_EXEC) },
+static struct cpa_arch_info cpa_info __ro_after_init = {
+	.masks = {
+		[CPA_OP_RO]	= { .set = __pgprot(_PAGE_READ),
+				    .clr = __pgprot(_PAGE_WRITE) },
+		[CPA_OP_RW]	= { .set = __pgprot(_PAGE_READ | _PAGE_WRITE) },
+		[CPA_OP_X]	= { .set = __pgprot(_PAGE_EXEC) },
+		[CPA_OP_NX]	= { .clr = __pgprot(_PAGE_EXEC) },
+		[CPA_OP_ROX]	= { .set = __pgprot(_PAGE_READ | _PAGE_EXEC),
+				    .clr = __pgprot(_PAGE_WRITE) },
+		[CPA_OP_RW_NX]	= { .set = __pgprot(_PAGE_READ | _PAGE_WRITE),
+				    .clr = __pgprot(_PAGE_EXEC) },
+		[CPA_OP_DIRECT_MAP_INVALID] = {
+			.clr = __pgprot(_PAGE_PRESENT) },
+		[CPA_OP_DIRECT_MAP_DEFAULT] = {
+			.set = __pgprot(_PAGE_PRESENT | _PAGE_READ |
+					_PAGE_WRITE),
+			.clr = __pgprot(_PAGE_EXEC) },
+	},
 };
 
-struct cpa_masks arch_cpa_masks(enum cpa_op op)
+struct cpa_arch_info * __init cpa_arch_setup(void)
 {
-	return cpa_op_masks[op];
+	return &cpa_info;
 }
 
 #ifdef CONFIG_PROC_FS

@@ -1700,4 +1700,10 @@ void mmdrop_async(struct mm_struct *mm);
 extern struct dentry *mm_debugfs_root;
 #endif
 
+#ifdef CONFIG_GENERIC_PAGEATTR
+void cpa_init(void);
+#else
+static inline void cpa_init(void) { }
+#endif
+
 #endif	/* __MM_INTERNAL_H */

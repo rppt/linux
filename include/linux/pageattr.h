@@ -29,6 +29,15 @@ struct cpa_masks {
 	pgprot_t	clr;
 };
 
+/* What the core needs to know about the architecture */
+struct cpa_arch_info {
+	/*
+	 * The masks of each op. The core never looks at the bits, it only
+	 * applies them to a leaf's prot.
+	 */
+	struct cpa_masks	masks[CPA_OP_NR];
+};
+
 /*
  * A leaf: a PTE or a large page.
  *
@@ -59,11 +68,8 @@ struct cpa_flush_info {
 
 #include <asm/pageattr.h>
 
-/*
- * The masks for @op. The core never looks at the bits, it only applies them
- * to a leaf's prot.
- */
-struct cpa_masks arch_cpa_masks(enum cpa_op op);
+/* Describe the architecture, once its boot features are known */
+struct cpa_arch_info *cpa_arch_setup(void);
 
 /*
  * Fill in the pfn and the prot of @leaf, whose entry the core found at
