@@ -31,6 +31,7 @@
 #include <linux/mutex.h>
 #include <linux/pageattr.h>
 #include <linux/pgalloc.h>
+#include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 #include <linux/set_memory.h>
 #include <linux/vmalloc.h>
@@ -106,13 +107,13 @@ static void size_name(unsigned int shift, char *buf, size_t len)
 #endif
 
 #ifdef CONFIG_PROC_FS
-void cpa_report_meminfo(struct seq_file *m, unsigned long sizes)
+void arch_report_meminfo(struct seq_file *m)
 {
 	char size[24], name[40];
 	unsigned int shift;
 	unsigned long nr;
 
-	for_each_set_bit(shift, &sizes, BITS_PER_LONG) {
+	for_each_set_bit(shift, &cpa_info->direct_map_sizes, BITS_PER_LONG) {
 		size_name(shift, size, sizeof(size));
 		snprintf(name, sizeof(name), "DirectMap%s:", size);
 		nr = atomic_long_read(&direct_map_count[shift]);

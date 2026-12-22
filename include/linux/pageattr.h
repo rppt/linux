@@ -36,6 +36,11 @@ struct cpa_arch_info {
 	 * applies them to a leaf's prot.
 	 */
 	struct cpa_masks	masks[CPA_OP_NR];
+	/*
+	 * The sizes of the leaves that map the direct map, a mask of their
+	 * shifts, for the DirectMap lines of /proc/meminfo
+	 */
+	unsigned long		direct_map_sizes;
 };
 
 /*
@@ -109,11 +114,8 @@ void *cpa_alloc_pgtable(enum pgtable_level level, unsigned long addr);
 /*
  * The direct map counters behind the DirectMap lines of /proc/meminfo. The
  * architecture counts the leaves of @size that it maps (@nr > 0) and
- * unmaps (@nr < 0), and the core counts the splits. arch_report_meminfo()
- * shows the leaf sizes that the architecture maps with
- * cpa_report_meminfo(), @sizes being a mask of their shifts.
+ * unmaps (@nr < 0), and the core counts the splits.
  */
 void direct_map_count_update(unsigned long size, long nr);
-void cpa_report_meminfo(struct seq_file *m, unsigned long sizes);
 
 #endif /* _LINUX_PAGEATTR_H */
