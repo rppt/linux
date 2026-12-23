@@ -8,7 +8,6 @@
 #include <linux/mem_encrypt.h>
 #include <linux/sched.h>
 #include <linux/vmalloc.h>
-#include <linux/pagewalk.h>
 #include <linux/pageattr.h>
 
 #include <asm/cacheflush.h>
@@ -16,75 +15,6 @@
 #include <asm/set_memory.h>
 #include <asm/tlbflush.h>
 #include <asm/kfence.h>
-
-struct page_change_data {
-	pgprot_t set_mask;
-	pgprot_t clear_mask;
-};
-
-static ptval_t set_pageattr_masks(ptval_t val, struct mm_walk *walk)
-{
-	struct page_change_data *masks = walk->private;
-
-	/*
-	 * Some users clear and set bits which alias each other (e.g. PTE_NG and
-	 * PTE_PRESENT_INVALID). It is therefore important that we always clear
-	 * first then set.
-	 */
-	val &= ~(pgprot_val(masks->clear_mask));
-	val |= (pgprot_val(masks->set_mask));
-
-	return val;
-}
-
-static int pageattr_pud_entry(pud_t *pud, unsigned long addr,
-			      unsigned long next, struct mm_walk *walk)
-{
-	pud_t val = pudp_get(pud);
-
-	if (pud_leaf(val)) {
-		if (WARN_ON_ONCE((next - addr) != PUD_SIZE))
-			return -EINVAL;
-		val = __pud(set_pageattr_masks(pud_val(val), walk));
-		set_pud(pud, val);
-		walk->action = ACTION_CONTINUE;
-	}
-
-	return 0;
-}
-
-static int pageattr_pmd_entry(pmd_t *pmd, unsigned long addr,
-			      unsigned long next, struct mm_walk *walk)
-{
-	pmd_t val = pmdp_get(pmd);
-
-	if (pmd_leaf(val)) {
-		if (WARN_ON_ONCE((next - addr) != PMD_SIZE))
-			return -EINVAL;
-		val = __pmd(set_pageattr_masks(pmd_val(val), walk));
-		set_pmd(pmd, val);
-		walk->action = ACTION_CONTINUE;
-	}
-
-	return 0;
-}
-
-static int pageattr_pte_entry(pte_t *pte, unsigned long addr,
-			      unsigned long next, struct mm_walk *walk)
-{
-	pte_t val = __ptep_get(pte);
-
-	val = __pte(set_pageattr_masks(pte_val(val), walk));
-	__set_pte(pte, val);
-
-	return 0;
-}
-
-static const struct mm_walk_ops pageattr_ops = {
-	.pud_entry	= pageattr_pud_entry,
-	.pmd_entry	= pageattr_pmd_entry,
-	.pte_entry	= pageattr_pte_entry,
-};
 
 bool rodata_full __ro_after_init = true;
 
@@ -101,63 +31,6 @@ bool can_set_direct_map(void)
 	 */
 	return rodata_full || debug_pagealloc_enabled() ||
 		arm64_kfence_can_set_direct_map() || is_realm_world();
-}
-
-static int update_range_prot(unsigned long start, unsigned long size,
-			     pgprot_t set_mask, pgprot_t clear_mask)
-{
-	struct page_change_data data;
-	int ret;
-
-	data.set_mask = set_mask;
-	data.clear_mask = clear_mask;
-
-	ret = split_kernel_leaf_mapping(start, start + size);
-	if (WARN_ON_ONCE(ret))
-		return ret;
-
-	lazy_mmu_mode_enable();
-
-	/*
-	 * The caller must ensure that the range we are operating on does not
-	 * partially overlap a block mapping, or a cont mapping. Any such case
-	 * must be eliminated by splitting the mapping.
-	 */
-	ret = walk_kernel_page_table_range_lockless(start, start + size,
-						    &pageattr_ops, NULL, &data);
-	lazy_mmu_mode_disable();
-
-	return ret;
-}
-
-static int __change_memory_common(unsigned long start, unsigned long size,
-				  pgprot_t set_mask, pgprot_t clear_mask)
-{
-	int ret;
-
-	ret = update_range_prot(start, size, set_mask, clear_mask);
-
-	/*
-	 * If the memory is being switched from present-invalid to valid without
-	 * changing any other bits then a TLBI isn't required as a non-valid
-	 * entry cannot be cached in the TLB.
-	 */
-	if (pgprot_val(set_mask) != PTE_PRESENT_VALID_KERNEL ||
-	    pgprot_val(clear_mask) != PTE_PRESENT_INVALID)
-		flush_tlb_kernel_range(start, start + size);
-	return ret;
-}
-
-int set_memory_valid(unsigned long addr, int numpages, int enable)
-{
-	if (enable)
-		return __change_memory_common(addr, PAGE_SIZE * numpages,
-					__pgprot(PTE_PRESENT_VALID_KERNEL),
-					__pgprot(PTE_PRESENT_INVALID));
-	else
-		return __change_memory_common(addr, PAGE_SIZE * numpages,
-					__pgprot(PTE_PRESENT_INVALID),
-					__pgprot(PTE_PRESENT_VALID_KERNEL));
 }
 
 static struct cpa_arch_info cpa_info __ro_after_init = {
@@ -305,6 +178,66 @@ void arch_cpa_flush(const struct cpa_flush_info *flush)
 	cpa_flush_tlb_kernel_range(flush);
 }
 
+/* A request of arm64's own, on the range only */
+static int change_range(unsigned long addr, int numpages, pteval_t set,
+			pteval_t clr)
+{
+	struct cpa_request req = {
+		.addr = addr,
+		.numpages = numpages,
+		.masks.set = __pgprot(set),
+		.masks.clr = __pgprot(clr),
+	};
+
+	/*
+	 * If the memory is being switched from present-invalid to valid without
+	 * changing any other bits then a TLBI isn't required as a non-valid
+	 * entry cannot be cached in the TLB.
+	 */
+	if (set == PTE_VALID && clr == PTE_PRESENT_INVALID)
+		req.flags = CPA_REQ_NOFLUSH;
+
+	return change_page_attr(&req);
+}
+
+int set_memory_valid(unsigned long addr, int numpages, int enable)
+{
+	if (enable)
+		return change_range(addr, numpages, PTE_VALID, PTE_PRESENT_INVALID);
+
+	return change_range(addr, numpages, PTE_PRESENT_INVALID, PTE_VALID);
+}
+
+static int set_pte_valid(pte_t *ptep, unsigned long addr, void *data)
+{
+	pteval_t val = pte_val(__ptep_get(ptep));
+
+	if (*(int *)data)
+		val = (val & ~PTE_PRESENT_INVALID) | PTE_PRESENT_VALID_KERNEL;
+	else
+		val = (val & ~PTE_PRESENT_VALID_KERNEL) | PTE_PRESENT_INVALID;
+	__set_pte(ptep, __pte(val));
+
+	return 0;
+}
+
+/*
+ * KFENCE and debug_pagealloc run in any context, so they can't take the
+ * core's lock. Their memory is mapped with pages that nothing splits.
+ */
+int set_memory_valid_atomic(unsigned long addr, int numpages, int enable)
+{
+	unsigned long size = numpages * PAGE_SIZE;
+	int ret;
+
+	ret = apply_to_existing_page_range(&init_mm, addr, size, set_pte_valid,
+					   &enable);
+	if (!enable)
+		flush_tlb_kernel_range(addr, addr + size);
+
+	return ret;
+}
+
 int __set_memory_enc_dec(unsigned long addr, int numpages, bool encrypt)
 {
 	unsigned long set_prot = 0, clear_prot = 0;
@@ -329,9 +262,8 @@ int __set_memory_enc_dec(unsigned long addr, int numpages, bool encrypt)
 	 * Break the mapping before we make any changes to avoid stale TLB
 	 * entries or Synchronous External Aborts caused by RIPAS_EMPTY
 	 */
-	ret = __change_memory_common(addr, PAGE_SIZE * numpages,
-				     __pgprot(set_prot | PTE_PRESENT_INVALID),
-				     __pgprot(clear_prot | PTE_PRESENT_VALID_KERNEL));
+	ret = change_range(addr, numpages, set_prot | PTE_PRESENT_INVALID,
+			   clear_prot | PTE_VALID);
 
 	if (ret)
 		return ret;
@@ -344,9 +276,7 @@ int __set_memory_enc_dec(unsigned long addr, int numpages, bool encrypt)
 	if (ret)
 		return ret;
 
-	return __change_memory_common(addr, PAGE_SIZE * numpages,
-				      __pgprot(PTE_PRESENT_VALID_KERNEL),
-				      __pgprot(PTE_PRESENT_INVALID));
+	return set_memory_valid(addr, numpages, 1);
 }
 
 #ifdef CONFIG_DEBUG_PAGEALLOC
@@ -355,7 +285,8 @@ void __kernel_map_pages(struct page *page, int numpages, int enable)
 	if (!can_set_direct_map())
 		return;
 
-	set_memory_valid((unsigned long)page_address(page), numpages, enable);
+	set_memory_valid_atomic((unsigned long)page_address(page), numpages,
+				enable);
 }
 #endif /* CONFIG_DEBUG_PAGEALLOC */
 
