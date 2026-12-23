@@ -1973,18 +1973,6 @@ int pud_free_pmd_page(pud_t *pudp, unsigned long addr)
 	return 1;
 }
 
-#ifdef CONFIG_MEMORY_HOTPLUG
-static void __remove_pgd_mapping(pgd_t *pgdir, unsigned long start, u64 size)
-{
-	unsigned long end = start + size;
-
-	WARN_ON(pgdir != init_mm.pgd);
-	WARN_ON((start < PAGE_OFFSET) || (end > PAGE_END));
-
-	unmap_hotplug_range(start, end, false, NULL);
-	free_empty_tables(start, end, PAGE_OFFSET, PAGE_END);
-}
-
 struct range arch_get_mappable_range(void)
 {
 	struct range mhp_range;
@@ -2015,6 +2003,18 @@ struct range arch_get_mappable_range(void)
 	mhp_range.end =  end_linear_pa;
 
 	return mhp_range;
+}
+
+#ifdef CONFIG_MEMORY_HOTPLUG
+static void __remove_pgd_mapping(pgd_t *pgdir, unsigned long start, u64 size)
+{
+	unsigned long end = start + size;
+
+	WARN_ON(pgdir != init_mm.pgd);
+	WARN_ON((start < PAGE_OFFSET) || (end > PAGE_END));
+
+	unmap_hotplug_range(start, end, false, NULL);
+	free_empty_tables(start, end, PAGE_OFFSET, PAGE_END);
 }
 
 int arch_add_memory(int nid, u64 start, u64 size,
