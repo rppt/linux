@@ -5,11 +5,27 @@
 
 #include <linux/pageattr.h>
 #include <linux/pgtable.h>
+#include <linux/proc_fs.h>
 #include <linux/vmalloc.h>
 #include <linux/cacheflush.h>
 #include <asm/tlbflush.h>
 #include <asm/bitops.h>
 #include <asm/set_memory.h>
+
+#ifdef CONFIG_PROC_FS
+/* The leaf sizes that best_map_size() maps the linear map with */
+void arch_report_meminfo(struct seq_file *m)
+{
+	unsigned long sizes = BIT(PAGE_SHIFT);
+
+	if (IS_ENABLED(CONFIG_64BIT))
+		sizes |= BIT(PMD_SHIFT);
+	if (pgtable_l4_enabled())
+		sizes |= BIT(PUD_SHIFT);
+
+	cpa_report_meminfo(m, sizes);
+}
+#endif
 
 void arch_cpa_decode_leaf(struct cpa_leaf *leaf)
 {
