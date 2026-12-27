@@ -33,6 +33,7 @@
 #include <linux/vmstat.h>
 #include <linux/kexec_handover.h>
 #include <linux/hugetlb.h>
+#include <linux/mempolicy.h>
 #include "internal.h"
 #include "mm_init.h"
 #include "page_alloc.h"
@@ -684,8 +685,26 @@ static void __init hashdist_init(void)
 	if (IS_ENABLED(CONFIG_64BIT))
 		hashdist = num_node_state(N_NORMAL_MEMORY) > 1;
 }
+
+/*
+ * Late hash tables are allocated by the boot task in start_kernel() or
+ * by init in the initcalls. numa_policy_init() sets MPOL_INTERLEAVE for
+ * the boot task and init inherits it because it is created before
+ * rest_init() resets the boot task policy. init keeps MPOL_INTERLEAVE
+ * until kernel_init() resets it after the initcalls are done.
+ *
+ * vmalloc() allocates pages using the policy of the current task, so the
+ * hash tables are spread across the nodes in the interleave set.
+ */
+static void __init hashdist_check_policy(void)
+{
+	struct mempolicy *pol = current->mempolicy;
+
+	WARN_ON_ONCE(!pol || pol->mode != MPOL_INTERLEAVE);
+}
 #else
 static inline void hashdist_init(void) {}
+static inline void hashdist_check_policy(void) {}
 #endif /* CONFIG_NUMA */
 
 static __meminit void pageblock_migratetype_init_range(unsigned long pfn,
@@ -2374,7 +2393,12 @@ static void *__init alloc_large_hash_late(unsigned long size, int flags)
 	if (flags & HASH_ZERO)
 		gfp_flags |= __GFP_ZERO;
 
-	if (get_order(size) > MAX_PAGE_ORDER || hashdist)
+	if (hashdist) {
+		hashdist_check_policy();
+		return vmalloc_huge(size, gfp_flags);
+	}
+
+	if (get_order(size) > MAX_PAGE_ORDER)
 		return vmalloc_huge(size, gfp_flags);
 
 	/*
