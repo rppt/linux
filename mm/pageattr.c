@@ -3,6 +3,7 @@
  * Copyright 2002 Andi Kleen, SuSE Labs.
  * Thanks to Ben LaHaise for precious feedback.
  */
+#include <linux/debugfs.h>
 #include <linux/mm.h>
 #include <linux/pageattr.h>
 #include <linux/cleanup.h>
@@ -13,6 +14,8 @@
 #include <linux/vmalloc.h>
 #include <linux/set_memory.h>
 #include <kunit/static_stub.h>
+
+#include "internal.h"
 
 /*
  * cpa_lock serializes the page table updates of CPA, so that a split of a
@@ -32,7 +35,15 @@ void direct_map_count_update(unsigned long size, long nr)
 	atomic_long_add(nr, &direct_map_count[ilog2(size)]);
 }
 
-#ifdef CONFIG_PROC_FS
+/* Leaf stats, counted under cpa_lock */
+enum leaf_stat {
+	LEAF_UNCHANGED,
+	LEAF_CHANGED,
+	LEAF_SPLIT,
+	NR_LEAF_STATS
+};
+
+#if defined(CONFIG_PROC_FS) || defined(CONFIG_CPA_STATISTICS)
 static void size_name(unsigned int shift, char *buf, size_t len)
 {
 	unsigned int order = shift - 10;
@@ -45,7 +56,9 @@ static void size_name(unsigned int shift, char *buf, size_t len)
 
 	snprintf(buf, len, "%lu%c", 1UL << order, *unit);
 }
+#endif
 
+#ifdef CONFIG_PROC_FS
 void cpa_report_meminfo(struct seq_file *m, unsigned long sizes)
 {
 	char size[24], name[40];
@@ -58,6 +71,57 @@ void cpa_report_meminfo(struct seq_file *m, unsigned long sizes)
 		nr = atomic_long_read(&direct_map_count[shift]);
 		seq_printf(m, "%-16s%8lu kB\n", name, nr << (shift - 10));
 	}
+}
+#endif
+
+#ifdef CONFIG_CPA_STATISTICS
+static const char * const leaf_stat_names[NR_LEAF_STATS] = {
+	[LEAF_UNCHANGED]	= "unchanged",
+	[LEAF_CHANGED]		= "changed",
+	[LEAF_SPLIT]		= "split",
+};
+
+static unsigned long leaf_stats[BITS_PER_LONG][NR_LEAF_STATS];
+
+static void leaf_stat_inc(struct cpa_leaf *leaf, enum leaf_stat stat)
+{
+	leaf_stats[ilog2(leaf->size)][stat]++;
+}
+
+static int stats_show(struct seq_file *m, void *v)
+{
+	char size[24], name[48];
+	unsigned long *stats;
+	enum leaf_stat stat;
+	unsigned int shift;
+
+	for (shift = 0; shift < BITS_PER_LONG; shift++) {
+		stats = leaf_stats[shift];
+		if (!memchr_inv(stats, 0, sizeof(leaf_stats[0])))
+			continue;
+
+		size_name(shift, size, sizeof(size));
+		for (stat = 0; stat < NR_LEAF_STATS; stat++) {
+			snprintf(name, sizeof(name), "%s pages %s:", size,
+				 leaf_stat_names[stat]);
+			seq_printf(m, "%-24s%16lu\n", name, stats[stat]);
+		}
+	}
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(stats);
+
+static int __init stats_init(void)
+{
+	debugfs_create_file("cpa_stats", 0400, mm_debugfs_root, NULL,
+			    &stats_fops);
+	return 0;
+}
+late_initcall(stats_init);
+#else
+static inline void leaf_stat_inc(struct cpa_leaf *leaf, enum leaf_stat stat)
+{
 }
 #endif
 
@@ -234,6 +298,7 @@ static int split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 
 	cpa->state |= CPA_ST_SPLIT;
 	direct_map_count_split(leaf);
+	leaf_stat_inc(leaf, LEAF_SPLIT);
 	return 0;
 
 free_table:
@@ -245,12 +310,15 @@ static void update_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 {
 	pgprot_t prot = cpa_req_prot(cpa, leaf);
 
-	if (pgprot_val(prot) == pgprot_val(leaf->prot))
+	if (pgprot_val(prot) == pgprot_val(leaf->prot)) {
+		leaf_stat_inc(leaf, LEAF_UNCHANGED);
 		return;
+	}
 
 	VM_WARN_ON_ONCE(partial_leaf(cpa, leaf));
 	arch_cpa_modify_leaf(leaf, prot);
 	cpa->state |= CPA_ST_CHANGED;
+	leaf_stat_inc(leaf, LEAF_CHANGED);
 }
 
 static int process_alias(struct cpa_data *cpa, struct cpa_leaf *leaf,

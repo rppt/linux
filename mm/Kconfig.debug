@@ -180,6 +180,17 @@ config DEBUG_RODATA_TEST
 	help
 	  This option enables a testcase for the setting rodata read-only.
 
+config CPA_STATISTICS
+	bool "Statistics of the kernel page attribute changes"
+	depends on GENERIC_PAGEATTR
+	depends on DEBUG_FS
+	help
+	  Count, for each page size, the leaves of the kernel page tables
+	  that set_memory_*() and set_direct_map_*() left unchanged,
+	  changed in place, or split. The counts are in
+	  /sys/kernel/debug/mm/cpa_stats, and show how well the large pages
+	  survive the changes.
+
 config PTDUMP_DEBUGFS
 	bool "Export kernel pagetable layout to userspace via debugfs"
 	depends on DEBUG_KERNEL
