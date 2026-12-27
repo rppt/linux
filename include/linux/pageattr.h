@@ -1,0 +1,91 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+#ifndef _LINUX_PAGEATTR_H
+#define _LINUX_PAGEATTR_H
+
+#include <linux/mm.h>
+#include <linux/pgtable.h>
+
+struct cpa_data {
+	unsigned long	addr;
+	pgprot_t	mask_set;
+	pgprot_t	mask_clr;
+	unsigned long	numpages;
+	unsigned int	state;
+};
+
+struct cpa_leaf {
+	void			*kpte;
+	enum pgtable_level	level;
+	unsigned long		addr;
+	unsigned long		size;
+	unsigned long		pfn;
+	pgprot_t		prot;
+};
+
+/*
+ * cpa_data::state, bits from 0x100 up belong to the architecture. The walks
+ * set CPA_ST_UPDATE_WALK and CPA_ST_ALIAS, the rest tells arch_cpa_flush()
+ * what the request did.
+ */
+#define CPA_ST_UPDATE_WALK	0x01 /* the walk that changes the protections */
+#define CPA_ST_ALIAS		0x02 /* the walk of an alias */
+#define CPA_ST_CHANGED		0x04 /* a mapping in the range changed */
+#define CPA_ST_ALIAS_CHANGED	0x08 /* a mapping in an alias changed */
+#define CPA_ST_SPLIT		0x10 /* a large page was split */
+
+#include <asm/pageattr.h>
+
+static inline pgprot_t cpa_req_prot(struct cpa_data *cpa, struct cpa_leaf *leaf)
+{
+	unsigned long prot = pgprot_val(leaf->prot);
+
+	prot &= ~pgprot_val(cpa->mask_clr);
+	prot |= pgprot_val(cpa->mask_set);
+
+	return __pgprot(prot);
+}
+
+int cpa_change_alias(struct cpa_data *cpa, struct cpa_data *alias);
+int change_page_attr(struct cpa_data *cpa);
+
+/* The hooks run with cpa_lock held */
+void arch_cpa_decode_leaf(struct cpa_leaf *leaf);
+void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot);
+void arch_cpa_flush(struct cpa_data *cpa);
+
+#ifndef arch_cpa_split_leaf
+static inline bool arch_cpa_can_split_leaf(struct cpa_data *cpa,
+					   struct cpa_leaf *leaf)
+{
+	return false;
+}
+
+static inline int arch_cpa_split_leaf(struct cpa_data *cpa,
+				      struct cpa_leaf *leaf, void *table)
+{
+	return -EINVAL;
+}
+#endif
+
+#ifndef arch_cpa_alloc_pgtable
+void *arch_cpa_alloc_pgtable(struct cpa_data *cpa, struct cpa_leaf *leaf);
+void arch_cpa_free_pgtable(struct cpa_leaf *leaf, void *table);
+#endif
+
+#ifndef cpa_is_direct_map
+static inline bool cpa_is_direct_map(unsigned long addr)
+{
+	return addr >= PAGE_OFFSET && addr < (unsigned long)high_memory;
+}
+#endif
+
+#ifndef arch_cpa_process_alias
+static inline int arch_cpa_process_alias(struct cpa_data *cpa,
+					 unsigned long addr, unsigned long pfn,
+					 unsigned long numpages)
+{
+	return 0;
+}
+#endif
+
+#endif /* _LINUX_PAGEATTR_H */

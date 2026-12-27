@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright 2002 Andi Kleen, SuSE Labs.
+ * Thanks to Ben LaHaise for precious feedback.
+ */
+#include <linux/mm.h>
+#include <linux/pageattr.h>
+#include <linux/cleanup.h>
+#include <linux/mutex.h>
+#include <linux/pgalloc.h>
+#include <linux/highmem.h>
+#include <linux/vmalloc.h>
+#include <kunit/static_stub.h>
+
+/*
+ * cpa_lock serializes the page table updates of CPA, so that a split of a
+ * large page cannot race with a change of the entries it replaces.
+ *
+ * A request walks its range twice with cpa_lock held. The first walk splits
+ * the large pages that the request changes only in part and is the only
+ * one that can fail. The second walk changes the protections.
+ */
+static DEFINE_MUTEX(cpa_lock);
+
+static void leaf_set_level(struct cpa_leaf *leaf, unsigned long addr,
+			   enum pgtable_level level)
+{
+	leaf->level = level;
+	leaf->size = pgtable_level_size(level);
+	leaf->addr = addr & pgtable_level_mask(level);
+}
+
+/*
+ * An entry that isn't empty is a leaf if it is a large page or if it is not
+ * present. A hole is described by its empty entry.
+ */
+static bool lookup_leaf(unsigned long addr, struct cpa_leaf *leaf)
+{
+	pgd_t *pgdp = pgd_offset_k(addr);
+	p4d_t *p4dp, p4d;
+	pud_t *pudp, pud;
+	pmd_t *pmdp, pmd;
+	pte_t *ptep;
+
+	leaf_set_level(leaf, addr, PGTABLE_LEVEL_PGD);
+	if (pgd_none(pgdp_get(pgdp)))
+		return false;
+
+	leaf_set_level(leaf, addr, PGTABLE_LEVEL_P4D);
+	p4dp = p4d_offset(pgdp, addr);
+	p4d = p4dp_get(p4dp);
+	if (p4d_none(p4d))
+		return false;
+	if (p4d_leaf(p4d) || !p4d_present(p4d)) {
+		leaf->kpte = p4dp;
+		goto found;
+	}
+
+	leaf_set_level(leaf, addr, PGTABLE_LEVEL_PUD);
+	pudp = pud_offset(p4dp, addr);
+	pud = pudp_get(pudp);
+	if (pud_none(pud))
+		return false;
+	if (pud_leaf(pud) || !pud_present(pud)) {
+		leaf->kpte = pudp;
+		goto found;
+	}
+
+	leaf_set_level(leaf, addr, PGTABLE_LEVEL_PMD);
+	pmdp = pmd_offset(pudp, addr);
+	pmd = pmdp_get(pmdp);
+	if (pmd_none(pmd))
+		return false;
+	if (pmd_leaf(pmd) || !pmd_present(pmd)) {
+		leaf->kpte = pmdp;
+		goto found;
+	}
+
+	leaf_set_level(leaf, addr, PGTABLE_LEVEL_PTE);
+	ptep = pte_offset_kernel(pmdp, addr);
+	if (pte_none(ptep_get(ptep)))
+		return false;
+	leaf->kpte = ptep;
+
+found:
+	arch_cpa_decode_leaf(leaf);
+	return true;
+}
+
+#ifndef arch_cpa_alloc_pgtable
+void *arch_cpa_alloc_pgtable(struct cpa_data *cpa, struct cpa_leaf *leaf)
+{
+	struct ptdesc *ptdesc;
+	bool ok;
+
+	KUNIT_STATIC_STUB_REDIRECT(arch_cpa_alloc_pgtable, cpa, leaf);
+
+	ptdesc = pagetable_alloc(GFP_PGTABLE_KERNEL, 0);
+	if (!ptdesc)
+		return ERR_PTR(-ENOMEM);
+
+	if (leaf->level == PGTABLE_LEVEL_PMD)
+		ok = pagetable_pte_ctor(&init_mm, ptdesc);
+	else
+		ok = pagetable_pmd_ctor(&init_mm, ptdesc);
+
+	if (!ok)
+		goto free_ptdesc;
+
+	ptdesc_set_kernel(ptdesc);
+	return ptdesc_address(ptdesc);
+
+free_ptdesc:
+	pagetable_free(ptdesc);
+	return ERR_PTR(-ENOMEM);
+}
+
+void arch_cpa_free_pgtable(struct cpa_leaf *leaf, void *table)
+{
+	pagetable_free(virt_to_ptdesc(table));
+}
+#endif
+
+static unsigned long range_end(struct cpa_data *cpa)
+{
+	return cpa->addr + cpa->numpages * PAGE_SIZE;
+}
+
+static bool partial_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
+{
+	unsigned long end = leaf->addr + leaf->size;
+
+	return leaf->addr < cpa->addr || end > range_end(cpa);
+}
+
+static bool should_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
+{
+	if (leaf->size == PAGE_SIZE)
+		return false;
+	if (pgprot_val(cpa_req_prot(cpa, leaf)) == pgprot_val(leaf->prot))
+		return false;
+
+	return partial_leaf(cpa, leaf);
+}
+
+static int split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
+{
+	void *table;
+	int ret;
+
+	if (!arch_cpa_can_split_leaf(cpa, leaf))
+		return -EINVAL;
+
+	table = arch_cpa_alloc_pgtable(cpa, leaf);
+	if (IS_ERR(table))
+		return PTR_ERR(table);
+
+	ret = arch_cpa_split_leaf(cpa, leaf, table);
+	if (ret)
+		goto free_table;
+
+	cpa->state |= CPA_ST_SPLIT;
+	return 0;
+
+free_table:
+	arch_cpa_free_pgtable(leaf, table);
+	return ret;
+}
+
+static void update_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
+{
+	pgprot_t prot = cpa_req_prot(cpa, leaf);
+
+	if (pgprot_val(prot) == pgprot_val(leaf->prot))
+		return;
+
+	VM_WARN_ON_ONCE(partial_leaf(cpa, leaf));
+	arch_cpa_modify_leaf(leaf, prot);
+	cpa->state |= CPA_ST_CHANGED;
+}
+
+static int process_alias(struct cpa_data *cpa, struct cpa_leaf *leaf,
+			 unsigned long addr)
+{
+	unsigned long pfn = leaf->pfn + ((addr - leaf->addr) >> PAGE_SHIFT);
+	unsigned long end = min(leaf->addr + leaf->size, range_end(cpa));
+	unsigned long numpages = (end - addr) >> PAGE_SHIFT;
+
+	if (cpa->state & CPA_ST_ALIAS)
+		return 0;
+
+	return arch_cpa_process_alias(cpa, addr, pfn, numpages);
+}
+
+/* A request fails on holes, its aliases needn't map all of its pages */
+static bool skip_holes(struct cpa_data *cpa)
+{
+	return cpa->state & CPA_ST_ALIAS;
+}
+
+static int split_range(struct cpa_data *cpa)
+{
+	unsigned long end = range_end(cpa);
+	unsigned long addr = cpa->addr;
+	struct cpa_leaf leaf;
+	int ret;
+
+	while (addr < end) {
+		if (!lookup_leaf(addr, &leaf)) {
+			if (!skip_holes(cpa))
+				return -EFAULT;
+			addr = leaf.addr + leaf.size;
+			continue;
+		}
+
+		if (should_split_leaf(cpa, &leaf)) {
+			ret = split_leaf(cpa, &leaf);
+			if (ret)
+				return ret;
+			continue;
+		}
+
+		ret = process_alias(cpa, &leaf, addr);
+		if (ret)
+			return ret;
+
+		addr = leaf.addr + leaf.size;
+	}
+
+	return 0;
+}
+
+static void update_range(struct cpa_data *cpa)
+{
+	unsigned long end = range_end(cpa);
+	unsigned long addr = cpa->addr;
+	struct cpa_leaf leaf;
+	int ret;
+
+	cpa->state |= CPA_ST_UPDATE_WALK;
+
+	while (addr < end) {
+		if (!lookup_leaf(addr, &leaf)) {
+			VM_WARN_ON_ONCE(!skip_holes(cpa));
+			addr = leaf.addr + leaf.size;
+			continue;
+		}
+
+		update_leaf(cpa, &leaf);
+
+		ret = process_alias(cpa, &leaf, addr);
+		VM_WARN_ON_ONCE(ret);
+
+		addr = leaf.addr + leaf.size;
+	}
+
+	cpa->state &= ~CPA_ST_UPDATE_WALK;
+}
+
+int cpa_change_alias(struct cpa_data *cpa, struct cpa_data *alias)
+{
+	int ret = 0;
+
+	lockdep_assert_held(&cpa_lock);
+
+	alias->state = CPA_ST_ALIAS;
+	if (cpa->state & CPA_ST_UPDATE_WALK)
+		update_range(alias);
+	else
+		ret = split_range(alias);
+
+	cpa->state |= alias->state & CPA_ST_SPLIT;
+	if (alias->state & CPA_ST_CHANGED)
+		cpa->state |= CPA_ST_ALIAS_CHANGED;
+
+	return ret;
+}
+
+static bool request_is_noop(struct cpa_data *cpa)
+{
+	return !(pgprot_val(cpa->mask_set) | pgprot_val(cpa->mask_clr));
+}
+
+static int __change_page_attr(struct cpa_data *cpa)
+{
+	int ret;
+
+	guard(mutex)(&cpa_lock);
+
+	ret = split_range(cpa);
+	if (!ret)
+		update_range(cpa);
+
+	if (cpa->state & (CPA_ST_CHANGED | CPA_ST_ALIAS_CHANGED | CPA_ST_SPLIT))
+		arch_cpa_flush(cpa);
+
+	return ret;
+}
+
+int change_page_attr(struct cpa_data *cpa)
+{
+	if (WARN_ON_ONCE(cpa->addr & ~PAGE_MASK))
+		cpa->addr &= PAGE_MASK;
+
+	if (request_is_noop(cpa))
+		return 0;
+
+	/*
+	 * Unused kmaps and lazily unmapped vmap areas may still map the pages
+	 * with the old protection.
+	 */
+	kmap_flush_unused();
+	vm_unmap_aliases();
+
+	return __change_page_attr(cpa);
+}
