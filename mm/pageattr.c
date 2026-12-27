@@ -452,6 +452,9 @@ static int __change_page_attr(struct cpa_data *cpa)
 	if (cpa->state & (CPA_ST_CHANGED | CPA_ST_ALIAS_CHANGED | CPA_ST_SPLIT))
 		arch_cpa_flush(cpa);
 
+	if (!ret && (cpa->flags & CPA_REQ_COLLAPSE))
+		arch_cpa_collapse(cpa);
+
 	return ret;
 }
 

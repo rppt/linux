@@ -29,6 +29,7 @@ struct cpa_leaf {
 #define CPA_REQ_NO_CHECK_ALIAS	0x01 /* Do not change the aliases */
 #define CPA_REQ_SPLIT		0x02 /* Split all the large pages */
 #define CPA_REQ_SKIP_HOLES	0x04 /* Skip holes instead of failing */
+#define CPA_REQ_COLLAPSE	0x08 /* Collapse large pages afterwards */
 
 /*
  * cpa_data::state, bits from 0x100 up belong to the architecture. The walks
@@ -114,6 +115,12 @@ static inline int arch_cpa_split_leaf(struct cpa_data *cpa,
 #ifndef arch_cpa_alloc_pgtable
 void *arch_cpa_alloc_pgtable(struct cpa_data *cpa, struct cpa_leaf *leaf);
 void arch_cpa_free_pgtable(struct cpa_leaf *leaf, void *table);
+#endif
+
+#ifndef arch_cpa_collapse
+static inline void arch_cpa_collapse(struct cpa_data *cpa)
+{
+}
 #endif
 
 #ifndef cpa_is_direct_map
