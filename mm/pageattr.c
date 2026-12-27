@@ -238,12 +238,16 @@ static bool partial_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 
 static bool should_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 {
+	pgprot_t prot = cpa_req_prot(cpa, leaf);
+
 	if (leaf->size == PAGE_SIZE)
 		return false;
-	if (pgprot_val(cpa_req_prot(cpa, leaf)) == pgprot_val(leaf->prot))
+	if (pgprot_val(prot) == pgprot_val(leaf->prot))
 		return false;
+	if (partial_leaf(cpa, leaf))
+		return true;
 
-	return partial_leaf(cpa, leaf);
+	return pgprot_val(arch_cpa_new_prot(cpa, leaf)) != pgprot_val(prot);
 }
 
 static unsigned long direct_map_addr(unsigned long pfn)
@@ -308,7 +312,7 @@ free_table:
 
 static void update_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 {
-	pgprot_t prot = cpa_req_prot(cpa, leaf);
+	pgprot_t prot = arch_cpa_new_prot(cpa, leaf);
 
 	if (pgprot_val(prot) == pgprot_val(leaf->prot)) {
 		leaf_stat_inc(leaf, LEAF_UNCHANGED);
