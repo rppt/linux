@@ -5,6 +5,8 @@
 #include <linux/mm.h>
 #include <linux/pgtable.h>
 
+struct seq_file;
+
 struct cpa_data {
 	unsigned long	addr;
 	pgprot_t	mask_set;
@@ -66,6 +68,13 @@ static inline pgprot_t cpa_req_prot(struct cpa_data *cpa, struct cpa_leaf *leaf)
 int cpa_change_alias(struct cpa_data *cpa, struct cpa_data *alias);
 int change_page_attr_noflush(struct cpa_data *cpa);
 int change_page_attr(struct cpa_data *cpa);
+
+/*
+ * The architecture counts the direct map leaves it maps and unmaps, the core
+ * counts the splits.
+ */
+void direct_map_count_update(unsigned long size, long nr);
+void cpa_report_meminfo(struct seq_file *m, unsigned long sizes);
 
 /* The hooks run with cpa_lock held */
 void arch_cpa_decode_leaf(struct cpa_leaf *leaf);

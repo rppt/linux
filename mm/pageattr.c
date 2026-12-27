@@ -9,6 +9,7 @@
 #include <linux/mutex.h>
 #include <linux/pgalloc.h>
 #include <linux/highmem.h>
+#include <linux/seq_file.h>
 #include <linux/vmalloc.h>
 #include <linux/set_memory.h>
 #include <kunit/static_stub.h>
@@ -22,6 +23,43 @@
  * one that can fail. The second walk changes the protections.
  */
 static DEFINE_MUTEX(cpa_lock);
+
+/* The leaves of the direct map, by the shift of their size */
+static atomic_long_t direct_map_count[BITS_PER_LONG];
+
+void direct_map_count_update(unsigned long size, long nr)
+{
+	atomic_long_add(nr, &direct_map_count[ilog2(size)]);
+}
+
+#ifdef CONFIG_PROC_FS
+static void size_name(unsigned int shift, char *buf, size_t len)
+{
+	unsigned int order = shift - 10;
+	const char *unit = "kMGT";
+
+	while (order >= 10 && unit[1]) {
+		order -= 10;
+		unit++;
+	}
+
+	snprintf(buf, len, "%lu%c", 1UL << order, *unit);
+}
+
+void cpa_report_meminfo(struct seq_file *m, unsigned long sizes)
+{
+	char size[24], name[40];
+	unsigned int shift;
+	unsigned long nr;
+
+	for_each_set_bit(shift, &sizes, BITS_PER_LONG) {
+		size_name(shift, size, sizeof(size));
+		snprintf(name, sizeof(name), "DirectMap%s:", size);
+		nr = atomic_long_read(&direct_map_count[shift]);
+		seq_printf(m, "%-16s%8lu kB\n", name, nr << (shift - 10));
+	}
+}
+#endif
 
 static void leaf_set_level(struct cpa_leaf *leaf, unsigned long addr,
 			   enum pgtable_level level)
@@ -144,6 +182,40 @@ static bool should_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 	return partial_leaf(cpa, leaf);
 }
 
+static unsigned long direct_map_addr(unsigned long pfn)
+{
+	struct page *page;
+
+	if (!pfn_valid(pfn))
+		return 0;
+
+	page = pfn_to_page(pfn);
+	if (PageHighMem(page))
+		return 0;
+
+	return (unsigned long)page_address(page);
+}
+
+static void direct_map_count_split(struct cpa_leaf *leaf)
+{
+	unsigned long size = pgtable_level_size(leaf->level + 1);
+
+	if (direct_map_addr(leaf->pfn) != leaf->addr)
+		return;
+
+	direct_map_count_update(leaf->size, -1);
+	direct_map_count_update(size, leaf->size / size);
+
+	/* Splits while the kernel boots are expected */
+	if (system_state != SYSTEM_RUNNING)
+		return;
+
+	if (leaf->level == PGTABLE_LEVEL_PMD)
+		count_vm_event(DIRECT_MAP_LEVEL2_SPLIT);
+	else if (leaf->level == PGTABLE_LEVEL_PUD)
+		count_vm_event(DIRECT_MAP_LEVEL3_SPLIT);
+}
+
 static int split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 {
 	void *table;
@@ -161,6 +233,7 @@ static int split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 		goto free_table;
 
 	cpa->state |= CPA_ST_SPLIT;
+	direct_map_count_split(leaf);
 	return 0;
 
 free_table:
