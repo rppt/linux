@@ -266,18 +266,37 @@ static unsigned long direct_map_addr(unsigned long pfn)
 	return (unsigned long)page_address(page);
 }
 
-static void direct_map_count_split(struct cpa_leaf *leaf)
+/* A group of contiguous entries splits into its entries, without a table */
+static bool leaf_is_group(struct cpa_leaf *leaf)
 {
-	unsigned long size = pgtable_level_size(leaf->level + 1);
+	return leaf->size != pgtable_level_size(leaf->level);
+}
+
+static void direct_map_count_split(struct cpa_leaf *leaf, void *table)
+{
+	struct cpa_leaf split = { .kpte = table };
+	unsigned long size;
 
 	if (direct_map_addr(leaf->pfn) != leaf->addr)
 		return;
+
+	if (leaf_is_group(leaf)) {
+		size = pgtable_level_size(leaf->level);
+	} else {
+		/* The table may map groups, its first entry tells their size */
+		leaf_set_level(&split, leaf->addr, leaf->level + 1);
+		arch_cpa_decode_leaf(&split);
+		size = split.size;
+	}
 
 	direct_map_count_update(leaf->size, -1);
 	direct_map_count_update(size, leaf->size / size);
 
 	/* Splits while the kernel boots are expected */
 	if (system_state != SYSTEM_RUNNING)
+		return;
+	/* vmstat counts the splits that add a table */
+	if (leaf_is_group(leaf))
 		return;
 
 	if (leaf->level == PGTABLE_LEVEL_PMD)
@@ -288,27 +307,30 @@ static void direct_map_count_split(struct cpa_leaf *leaf)
 
 static int split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 {
-	void *table;
+	void *table = NULL;
 	int ret;
 
 	if (!arch_cpa_can_split_leaf(cpa, leaf))
 		return -EINVAL;
 
-	table = arch_cpa_alloc_pgtable(cpa, leaf);
-	if (IS_ERR(table))
-		return PTR_ERR(table);
+	if (!leaf_is_group(leaf)) {
+		table = arch_cpa_alloc_pgtable(cpa, leaf);
+		if (IS_ERR(table))
+			return PTR_ERR(table);
+	}
 
 	ret = arch_cpa_split_leaf(cpa, leaf, table);
 	if (ret)
 		goto free_table;
 
 	cpa->state |= CPA_ST_SPLIT;
-	direct_map_count_split(leaf);
+	direct_map_count_split(leaf, table);
 	leaf_stat_inc(leaf, LEAF_SPLIT);
 	return 0;
 
 free_table:
-	arch_cpa_free_pgtable(leaf, table);
+	if (table)
+		arch_cpa_free_pgtable(leaf, table);
 	return ret;
 }
 

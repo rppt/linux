@@ -16,6 +16,10 @@ struct cpa_data {
 	unsigned int	state;
 };
 
+/*
+ * A group of contiguous entries that the architecture maps as one is one
+ * leaf, and @kpte points to its first entry.
+ */
 struct cpa_leaf {
 	void			*kpte;
 	enum pgtable_level	level;
