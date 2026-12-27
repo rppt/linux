@@ -23,6 +23,7 @@
 #include <linux/set_memory.h>
 #include <linux/memregion.h>
 #include <linux/cleanup.h>
+#include <linux/pageattr.h>
 
 #include <asm/e820/api.h>
 #include <asm/processor.h>
@@ -36,21 +37,6 @@
 
 #include "../mm_internal.h"
 
-/*
- * The current flushing context - we pass it instead of 5 arguments:
- */
-struct cpa_data {
-	unsigned long	*vaddr;
-	pgprot_t	mask_set;
-	pgprot_t	mask_clr;
-	unsigned long	numpages;
-	unsigned long	curpage;
-	unsigned long	pfn;
-	unsigned int	flags;
-	unsigned int	force_split		: 1,
-			force_flush_all		: 1;
-};
-
 enum cpa_warn {
 	CPA_PROTECT,
 	CPA_DETECT,
@@ -58,159 +44,29 @@ enum cpa_warn {
 
 static const int cpa_warn_level = CPA_PROTECT;
 
-/*
- * Serialize cpa() using cpa_lock so that we don't allow any other cpu, with
- * stale large tlb entries, to change the page attribute in parallel to some
- * other cpu splitting a large page entry along with changing the attribute.
- */
-static DEFINE_SPINLOCK(cpa_lock);
-
-#define CPA_FLUSHTLB		0x01
 #define CPA_NO_CHECK_ALIAS	0x08 /* Do not search for aliases */
-#define CPA_COLLAPSE		0x10 /* try to collapse large pages */
 
 static inline pgprot_t cachemode2pgprot(enum page_cache_mode pcm)
 {
 	return __pgprot(cachemode2protval(pcm));
 }
 
-#ifdef CONFIG_PROC_FS
-static unsigned long direct_pages_count[PG_LEVEL_NUM];
-
 void update_page_count(int level, unsigned long pages)
 {
-	/* Protect against CPA */
-	guard(spinlock)(&pgd_lock);
-	direct_pages_count[level] += pages;
-}
-
-static void split_page_count(int level)
-{
-	if (direct_pages_count[level] == 0)
-		return;
-
-	direct_pages_count[level]--;
-	if (system_state == SYSTEM_RUNNING) {
-		if (level == PG_LEVEL_2M)
-			count_vm_event(DIRECT_MAP_LEVEL2_SPLIT);
-		else if (level == PG_LEVEL_1G)
-			count_vm_event(DIRECT_MAP_LEVEL3_SPLIT);
-	}
-	direct_pages_count[level - 1] += PTRS_PER_PTE;
+	direct_map_count_update(page_level_size(level), pages);
 }
 
 static void collapse_page_count(int level)
 {
-	direct_pages_count[level]++;
+	direct_map_count_update(page_level_size(level), 1);
+	direct_map_count_update(page_level_size(level - 1), -PTRS_PER_PTE);
 	if (system_state == SYSTEM_RUNNING) {
 		if (level == PG_LEVEL_2M)
 			count_vm_event(DIRECT_MAP_LEVEL2_COLLAPSE);
 		else if (level == PG_LEVEL_1G)
 			count_vm_event(DIRECT_MAP_LEVEL3_COLLAPSE);
 	}
-	direct_pages_count[level - 1] -= PTRS_PER_PTE;
 }
-
-void arch_report_meminfo(struct seq_file *m)
-{
-	seq_printf(m, "DirectMap4k:    %8lu kB\n",
-			direct_pages_count[PG_LEVEL_4K] << 2);
-#if defined(CONFIG_X86_64) || defined(CONFIG_X86_PAE)
-	seq_printf(m, "DirectMap2M:    %8lu kB\n",
-			direct_pages_count[PG_LEVEL_2M] << 11);
-#else
-	seq_printf(m, "DirectMap4M:    %8lu kB\n",
-			direct_pages_count[PG_LEVEL_2M] << 12);
-#endif
-	if (direct_gbpages_enabled())
-		seq_printf(m, "DirectMap1G:    %8lu kB\n",
-			direct_pages_count[PG_LEVEL_1G] << 20);
-}
-#else
-static inline void split_page_count(int level) { }
-static inline void collapse_page_count(int level) { }
-#endif
-
-#ifdef CONFIG_X86_CPA_STATISTICS
-
-static unsigned long cpa_1g_checked;
-static unsigned long cpa_1g_sameprot;
-static unsigned long cpa_1g_preserved;
-static unsigned long cpa_2m_checked;
-static unsigned long cpa_2m_sameprot;
-static unsigned long cpa_2m_preserved;
-static unsigned long cpa_4k_install;
-
-static inline void cpa_inc_1g_checked(void)
-{
-	cpa_1g_checked++;
-}
-
-static inline void cpa_inc_2m_checked(void)
-{
-	cpa_2m_checked++;
-}
-
-static inline void cpa_inc_4k_install(void)
-{
-	cpa_4k_install++;
-}
-
-static inline void cpa_inc_lp_sameprot(int level)
-{
-	if (level == PG_LEVEL_1G)
-		cpa_1g_sameprot++;
-	else
-		cpa_2m_sameprot++;
-}
-
-static inline void cpa_inc_lp_preserved(int level)
-{
-	if (level == PG_LEVEL_1G)
-		cpa_1g_preserved++;
-	else
-		cpa_2m_preserved++;
-}
-
-static int cpastats_show(struct seq_file *m, void *p)
-{
-	seq_printf(m, "1G pages checked:     %16lu\n", cpa_1g_checked);
-	seq_printf(m, "1G pages sameprot:    %16lu\n", cpa_1g_sameprot);
-	seq_printf(m, "1G pages preserved:   %16lu\n", cpa_1g_preserved);
-	seq_printf(m, "2M pages checked:     %16lu\n", cpa_2m_checked);
-	seq_printf(m, "2M pages sameprot:    %16lu\n", cpa_2m_sameprot);
-	seq_printf(m, "2M pages preserved:   %16lu\n", cpa_2m_preserved);
-	seq_printf(m, "4K pages set-checked: %16lu\n", cpa_4k_install);
-	return 0;
-}
-
-static int cpastats_open(struct inode *inode, struct file *file)
-{
-	return single_open(file, cpastats_show, NULL);
-}
-
-static const struct file_operations cpastats_fops = {
-	.open		= cpastats_open,
-	.read		= seq_read,
-	.llseek		= seq_lseek,
-	.release	= single_release,
-};
-
-static int __init cpa_stats_init(void)
-{
-	debugfs_create_file("cpa_stats", S_IRUSR, arch_debugfs_dir, NULL,
-			    &cpastats_fops);
-	return 0;
-}
-late_initcall(cpa_stats_init);
-#else
-static inline void cpa_inc_1g_checked(void) { }
-static inline void cpa_inc_2m_checked(void) { }
-static inline void cpa_inc_4k_install(void) { }
-static inline void cpa_inc_lp_sameprot(int level) { }
-static inline void cpa_inc_lp_preserved(int level) { }
-#endif
-
 
 static inline int
 within(unsigned long addr, unsigned long start, unsigned long end)
@@ -263,14 +119,6 @@ static bool __cpa_pfn_in_highmap(unsigned long pfn)
 	return within_inclusive(pfn, highmap_start_pfn(), highmap_end_pfn());
 }
 
-#else
-
-static bool __cpa_pfn_in_highmap(unsigned long pfn)
-{
-	/* There is no highmap on 32-bit */
-	return false;
-}
-
 #endif
 
 /*
@@ -294,11 +142,6 @@ static inline unsigned long fix_addr(unsigned long addr)
 #else
 	return addr;
 #endif
-}
-
-static unsigned long __cpa_addr(struct cpa_data *cpa, unsigned long idx)
-{
-	return *cpa->vaddr + idx * PAGE_SIZE;
 }
 
 /*
@@ -414,20 +257,14 @@ static void __cpa_flush_tlb(void *data)
 
 static int collapse_large_pages(unsigned long addr, struct list_head *pgtables);
 
-static void __cpa_collapse_large_pages(struct cpa_data *cpa)
+static void __cpa_collapse_large_pages(unsigned long start, unsigned long end)
 {
-	unsigned long start, addr, end;
 	struct ptdesc *ptdesc, *tmp;
 	LIST_HEAD(pgtables);
+	unsigned long addr;
 	int collapsed = 0;
 
-	guard(spinlock)(&cpa_lock);
-
-	addr = __cpa_addr(cpa, 0);
-	start = addr & PMD_MASK;
-	end = addr + PAGE_SIZE * cpa->numpages;
-
-	for (addr = start; within(addr, start, end); addr += PMD_SIZE)
+	for (addr = start & PMD_MASK; addr < end; addr += PMD_SIZE)
 		collapsed += collapse_large_pages(addr, &pgtables);
 
 	if (!collapsed)
@@ -441,14 +278,16 @@ static void __cpa_collapse_large_pages(struct cpa_data *cpa)
 	}
 }
 
-static void cpa_collapse_large_pages(struct cpa_data *cpa)
+void arch_cpa_collapse(struct cpa_data *cpa)
 {
+	unsigned long end = cpa->addr + cpa->numpages * PAGE_SIZE;
+
 	/*
 	 * Take the mmap write lock on init_mm to avoid a use-after-free if
 	 * raced by ptdump (which takes its own write lock on init_mm).
 	 */
 	scoped_guard(mmap_write_lock, &init_mm)
-		__cpa_collapse_large_pages(cpa);
+		__cpa_collapse_large_pages(cpa->addr, end);
 }
 
 static void __cpa_flush(struct cpa_flush_req *req, int cache)
@@ -493,9 +332,9 @@ static void __cpa_flush(struct cpa_flush_req *req, int cache)
 static void cpa_flush(struct cpa_data *cpa, int cache)
 {
 	struct cpa_flush_req req = {
-		.addr = *cpa->vaddr,
+		.addr = cpa->addr,
 		.numpages = cpa->numpages,
-		.flush_all = cpa->force_flush_all,
+		.flush_all = cpa->state & CPA_ST_ALIAS_CHANGED,
 	};
 
 	__cpa_flush(&req, cache);
@@ -743,6 +582,38 @@ static inline pgprot_t verify_rwx(pgprot_t old, pgprot_t new, unsigned long star
 }
 
 /*
+ * Setting a feature the CPU doesn't support, like NX, does nothing, and
+ * clearing it is OK.
+ */
+void arch_cpa_adjust_masks(struct cpa_data *cpa)
+{
+	pgprot_val(cpa->mask_set) &= __supported_pte_mask;
+	pgprot_val(cpa->mask_clr) &= __supported_pte_mask;
+}
+
+/*
+ * The static protections of @leaf, checked for W^X. A large leaf is split
+ * when they conflict with the request, see the core. There used to be a 4k
+ * wise evaluation trying really hard to preserve the large pages, but
+ * experimentation has shown, that this does not help at all.
+ */
+pgprot_t arch_cpa_new_prot(struct cpa_data *cpa, struct cpa_leaf *leaf)
+{
+	unsigned long numpages = leaf->size >> PAGE_SHIFT;
+	pgprot_t prot = cpa_req_prot(cpa, leaf);
+
+	/* Hand in lpsize = 0 to enforce the protection mechanism */
+	if (leaf->level == PGTABLE_LEVEL_PTE)
+		prot = static_protections(prot, leaf->addr, leaf->pfn, 1, 0,
+					  CPA_PROTECT);
+	else
+		prot = static_protections(prot, leaf->addr, leaf->pfn,
+					  numpages, leaf->size, CPA_DETECT);
+
+	return verify_rwx(leaf->prot, prot, leaf->addr, leaf->pfn, numpages);
+}
+
+/*
  * Lookup the page table entry for a virtual address in a specific pgd.
  * Return a pointer to the entry (or NULL if the entry does not exist),
  * the level of the entry, and the effective NX and RW bits of all
@@ -927,199 +798,77 @@ static void __set_pmd_pte(pte_t *kpte, unsigned long address, pte_t pte)
 	}
 }
 
-static int __should_split_large_page(pte_t *kpte, unsigned long address,
-				     struct cpa_data *cpa)
+/* The core keeps a leaf's prot in the 4K format */
+void arch_cpa_decode_leaf(struct cpa_leaf *leaf)
 {
-	unsigned long numpages, pmask, psize, lpaddr, pfn, old_pfn;
-	pgprot_t old_prot, new_prot, req_prot;
-	pte_t new_pte, *tmp;
-	enum pg_level level;
+	pmd_t pmd;
+	pud_t pud;
+	pte_t pte;
 
-	/*
-	 * Check for races, another CPU might have split this page
-	 * up already:
-	 */
-	tmp = lookup_address(address, &level);
-	if (tmp != kpte)
-		return 1;
-
-	switch (level) {
-	case PG_LEVEL_2M:
-		old_prot = pmd_pgprot(*(pmd_t *)kpte);
-		old_pfn = pmd_pfn(*(pmd_t *)kpte);
-		cpa_inc_2m_checked();
+	switch (leaf->level) {
+	case PGTABLE_LEVEL_PTE:
+		pte = *(pte_t *)leaf->kpte;
+		leaf->pfn = pte_pfn(pte);
+		leaf->prot = pte_pgprot(pte);
 		break;
-	case PG_LEVEL_1G:
-		old_prot = pud_pgprot(*(pud_t *)kpte);
-		old_pfn = pud_pfn(*(pud_t *)kpte);
-		cpa_inc_1g_checked();
+	case PGTABLE_LEVEL_PMD:
+		pmd = *(pmd_t *)leaf->kpte;
+		leaf->pfn = pmd_pfn(pmd);
+		leaf->prot = pgprot_large_2_4k(pmd_pgprot(pmd));
+		break;
+	case PGTABLE_LEVEL_PUD:
+		pud = *(pud_t *)leaf->kpte;
+		leaf->pfn = pud_pfn(pud);
+		leaf->prot = pgprot_large_2_4k(pud_pgprot(pud));
 		break;
 	default:
-		return -EINVAL;
+		WARN_ON_ONCE(1);
 	}
-
-	psize = page_level_size(level);
-	pmask = page_level_mask(level);
-
-	/*
-	 * Calculate the number of pages, which fit into this large
-	 * page starting at address:
-	 */
-	lpaddr = (address + psize) & pmask;
-	numpages = (lpaddr - address) >> PAGE_SHIFT;
-	if (numpages < cpa->numpages)
-		cpa->numpages = numpages;
-
-	/*
-	 * We are safe now. Check whether the new pgprot is the same:
-	 * Convert protection attributes to 4k-format, as cpa->mask* are set
-	 * up accordingly.
-	 */
-
-	/* Clear PSE (aka _PAGE_PAT) and move PAT bit to correct position */
-	req_prot = pgprot_large_2_4k(old_prot);
-
-	pgprot_val(req_prot) &= ~pgprot_val(cpa->mask_clr);
-	pgprot_val(req_prot) |= pgprot_val(cpa->mask_set);
-
-	/*
-	 * req_prot is in format of 4k pages. It must be converted to large
-	 * page format: the caching mode includes the PAT bit located at
-	 * different bit positions in the two formats.
-	 */
-	req_prot = pgprot_4k_2_large(req_prot);
-
-	/*
-	 * old_pfn points to the large page base pfn. So we need to add the
-	 * offset of the virtual address:
-	 */
-	pfn = old_pfn + ((address & (psize - 1)) >> PAGE_SHIFT);
-	cpa->pfn = pfn;
-
-	/*
-	 * Calculate the large page base address and the number of 4K pages
-	 * in the large page
-	 */
-	lpaddr = address & pmask;
-	numpages = psize >> PAGE_SHIFT;
-
-	/*
-	 * Optimization: If the requested pgprot is the same as the current
-	 * pgprot, then the large page can be preserved and no updates are
-	 * required independent of alignment and length of the requested
-	 * range.
-	 */
-	if (pgprot_val(req_prot) == pgprot_val(old_prot)) {
-		cpa_inc_lp_sameprot(level);
-		return 0;
-	}
-
-	/*
-	 * If the requested range does not cover the full page, split it up
-	 */
-	if (address != lpaddr || cpa->numpages != numpages)
-		return 1;
-
-	/*
-	 * Check whether the requested pgprot is conflicting with a static
-	 * protection requirement in the large page.
-	 */
-	new_prot = static_protections(req_prot, lpaddr, old_pfn, numpages,
-				      psize, CPA_DETECT);
-
-	new_prot = verify_rwx(old_prot, new_prot, lpaddr, old_pfn, numpages);
-
-	/*
-	 * If there is a conflict, split the large page.
-	 *
-	 * There used to be a 4k wise evaluation trying really hard to
-	 * preserve the large pages, but experimentation has shown, that this
-	 * does not help at all. There might be corner cases which would
-	 * preserve one large page occasionally, but it's really not worth the
-	 * extra code and cycles for the common case.
-	 */
-	if (pgprot_val(req_prot) != pgprot_val(new_prot))
-		return 1;
-
-	/* All checks passed. Update the large page mapping. */
-	new_pte = pfn_pte(old_pfn, new_prot);
-	__set_pmd_pte(kpte, address, new_pte);
-	cpa->flags |= CPA_FLUSHTLB;
-	cpa_inc_lp_preserved(level);
-	return 0;
 }
 
-static int should_split_large_page(pte_t *kpte, unsigned long address,
-				   struct cpa_data *cpa)
+void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot)
 {
-	if (cpa->force_split)
-		return 1;
+	pte_t pte;
 
-	guard(spinlock)(&pgd_lock);
-	return __should_split_large_page(kpte, address, cpa);
-}
-
-static int
-__split_large_page(struct cpa_data *cpa, pte_t *kpte, unsigned long address,
-		   pte_t *pbase)
-{
-	unsigned long ref_pfn, pfn, pfninc = 1;
-	struct page *base = virt_to_page(pbase);
-	unsigned int i, level;
-	pgprot_t ref_prot;
-	pte_t *tmp;
-
-	guard(spinlock)(&pgd_lock);
-	/*
-	 * Check for races, another CPU might have split this page
-	 * up for us already:
-	 */
-	tmp = lookup_address(address, &level);
-	if (tmp != kpte)
-		return 1;
-
-	paravirt_alloc_pte(&init_mm, page_to_pfn(base));
-
-	switch (level) {
-	case PG_LEVEL_2M:
-		ref_prot = pmd_pgprot(*(pmd_t *)kpte);
-		/*
-		 * Clear PSE (aka _PAGE_PAT) and move
-		 * PAT bit to correct position.
-		 */
-		ref_prot = pgprot_large_2_4k(ref_prot);
-		ref_pfn = pmd_pfn(*(pmd_t *)kpte);
-		break;
-
-	case PG_LEVEL_1G:
-		ref_prot = pud_pgprot(*(pud_t *)kpte);
-		ref_pfn = pud_pfn(*(pud_t *)kpte);
-		pfninc = PMD_SIZE >> PAGE_SHIFT;
-		/*
-		 * Clear the PSE flags if the PRESENT flag is not set
-		 * otherwise pmd_present() will return true even on a non
-		 * present pmd.
-		 */
-		if (!(pgprot_val(ref_prot) & _PAGE_PRESENT))
-			pgprot_val(ref_prot) &= ~_PAGE_PSE;
-		break;
-
-	default:
-		return 1;
+	if (leaf->level == PGTABLE_LEVEL_PTE) {
+		pte = pfn_pte(leaf->pfn, pgprot_clear_protnone_bits(prot));
+		set_pte_atomic(leaf->kpte, pte);
+		return;
 	}
 
-	ref_prot = pgprot_clear_protnone_bits(ref_prot);
+	pte = pfn_pte(leaf->pfn, pgprot_4k_2_large(prot));
+	scoped_guard(spinlock, &pgd_lock)
+		__set_pmd_pte(leaf->kpte, leaf->addr, pte);
+}
 
-	/*
-	 * Get the target pfn from the original entry:
-	 */
-	pfn = ref_pfn;
+bool arch_cpa_can_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
+{
+	return leaf->level == PGTABLE_LEVEL_PMD ||
+	       leaf->level == PGTABLE_LEVEL_PUD;
+}
+
+int arch_cpa_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf,
+			void *table)
+{
+	struct page *base = virt_to_page(table);
+	unsigned long pfn = leaf->pfn;
+	unsigned long pfninc;
+	pte_t *pbase = table;
+	pgprot_t prot;
+	unsigned int i;
+
+	pfninc = pgtable_level_size(leaf->level + 1) >> PAGE_SHIFT;
+
+	if (leaf->level == PGTABLE_LEVEL_PMD) {
+		paravirt_alloc_pte(&init_mm, page_to_pfn(base));
+		prot = pgprot_clear_protnone_bits(leaf->prot);
+	} else {
+		paravirt_alloc_pmd(&init_mm, page_to_pfn(base));
+		prot = pgprot_4k_2_large(leaf->prot);
+	}
+
 	for (i = 0; i < PTRS_PER_PTE; i++, pfn += pfninc)
-		set_pte(pbase + i, pfn_pte(pfn, ref_prot));
-
-	if (within(address, PAGE_OFFSET,
-		   PAGE_OFFSET + (max_pfn_mapped << PAGE_SHIFT)))
-		split_page_count(level);
+		set_pte(pbase + i, pfn_pte(pfn, prot));
 
 	/*
 	 * Install the new, split up pagetable.
@@ -1128,46 +877,32 @@ __split_large_page(struct cpa_data *cpa, pte_t *kpte, unsigned long address,
 	 * pagetable protections, the actual ptes set above control the
 	 * primary protection behavior:
 	 */
-	__set_pmd_pte(kpte, address, mk_pte(base, __pgprot(_KERNPG_TABLE)));
-
-	/*
-	 * Do a global flush tlb after splitting the large page
-	 * and before we do the actual change page attribute in the PTE.
-	 *
-	 * Without this, we violate the TLB application note, that says:
-	 * "The TLBs may contain both ordinary and large-page
-	 *  translations for a 4-KByte range of linear addresses. This
-	 *  may occur if software modifies the paging structures so that
-	 *  the page size used for the address range changes. If the two
-	 *  translations differ with respect to page frame or attributes
-	 *  (e.g., permissions), processor behavior is undefined and may
-	 *  be implementation-specific."
-	 *
-	 * We do this global tlb flush inside the cpa_lock, so that we
-	 * don't allow any other cpu, with stale tlb entries change the
-	 * page attribute in parallel, that also falls into the
-	 * just split large page entry.
-	 */
-	flush_tlb_all();
+	scoped_guard(spinlock, &pgd_lock)
+		__set_pmd_pte(leaf->kpte, leaf->addr,
+			      mk_pte(base, __pgprot(_KERNPG_TABLE)));
 
 	return 0;
 }
 
-static int split_large_page(struct cpa_data *cpa, pte_t *kpte,
-			    unsigned long address)
+/*
+ * Do a global flush tlb after splitting the large pages and before we do the
+ * actual change page attribute in the PTEs.
+ *
+ * Without this, we violate the TLB application note, that says:
+ * "The TLBs may contain both ordinary and large-page
+ *  translations for a 4-KByte range of linear addresses. This
+ *  may occur if software modifies the paging structures so that
+ *  the page size used for the address range changes. If the two
+ *  translations differ with respect to page frame or attributes
+ *  (e.g., permissions), processor behavior is undefined and may
+ *  be implementation-specific."
+ *
+ * The core holds its cpa_lock, so no other CPU changes the attributes of
+ * the split ranges meanwhile.
+ */
+void arch_cpa_flush_split(struct cpa_data *cpa)
 {
-	pte_t *pte;
-
-	spin_unlock(&cpa_lock);
-	pte = pte_alloc_one_kernel(&init_mm);
-	spin_lock(&cpa_lock);
-	if (!pte)
-		return -ENOMEM;
-
-	if (__split_large_page(cpa, kpte, address, pte))
-		pte_free_kernel(&init_mm, pte);
-
-	return 0;
+	flush_tlb_all();
 }
 
 static int collapse_pmd_page(pmd_t *pmd, unsigned long addr,
@@ -1327,308 +1062,33 @@ static int collapse_large_pages(unsigned long addr, struct list_head *pgtables)
 	return collapsed;
 }
 
-static int __cpa_process_fault(struct cpa_data *cpa, unsigned long vaddr,
-			       int primary)
-{
-	/*
-	 * Ignore all non primary paths.
-	 */
-	if (!primary) {
-		cpa->numpages = 1;
-		return 0;
-	}
-
-	/*
-	 * Ignore the NULL PTE for kernel identity mapping, as it is expected
-	 * to have holes.
-	 * Also set numpages to '1' indicating that we processed cpa req for
-	 * one virtual address page and its pfn. TBD: numpages can be set based
-	 * on the initial value and the level returned by lookup_address().
-	 */
-	if (within(vaddr, PAGE_OFFSET,
-		   PAGE_OFFSET + (max_pfn_mapped << PAGE_SHIFT))) {
-		cpa->numpages = 1;
-		cpa->pfn = __pa(vaddr) >> PAGE_SHIFT;
-		return 0;
-
-	} else if (__cpa_pfn_in_highmap(cpa->pfn)) {
-		/* Faults in the highmap are OK, so do not warn: */
-		return -EFAULT;
-	} else {
-		WARN(1, KERN_WARNING "CPA: called for zero pte. "
-			"vaddr = %lx cpa->vaddr = %lx\n", vaddr,
-			*cpa->vaddr);
-
-		return -EFAULT;
-	}
-}
-
-static int __change_page_attr(struct cpa_data *cpa, int primary)
-{
-	unsigned long address;
-	int do_split, err;
-	unsigned int level;
-	pte_t *kpte, old_pte;
-
-	address = __cpa_addr(cpa, cpa->curpage);
-repeat:
-	kpte = lookup_address(address, &level);
-	if (!kpte)
-		return __cpa_process_fault(cpa, address, primary);
-
-	old_pte = *kpte;
-	if (pte_none(old_pte))
-		return __cpa_process_fault(cpa, address, primary);
-
-	if (level == PG_LEVEL_4K) {
-		pte_t new_pte;
-		pgprot_t old_prot = pte_pgprot(old_pte);
-		pgprot_t new_prot = pte_pgprot(old_pte);
-		unsigned long pfn = pte_pfn(old_pte);
-
-		pgprot_val(new_prot) &= ~pgprot_val(cpa->mask_clr);
-		pgprot_val(new_prot) |= pgprot_val(cpa->mask_set);
-
-		cpa_inc_4k_install();
-		/* Hand in lpsize = 0 to enforce the protection mechanism */
-		new_prot = static_protections(new_prot, address, pfn, 1, 0,
-					      CPA_PROTECT);
-
-		new_prot = verify_rwx(old_prot, new_prot, address, pfn, 1);
-
-		new_prot = pgprot_clear_protnone_bits(new_prot);
-
-		/*
-		 * We need to keep the pfn from the existing PTE,
-		 * after all we're only going to change its attributes
-		 * not the memory it points to
-		 */
-		new_pte = pfn_pte(pfn, new_prot);
-		cpa->pfn = pfn;
-		/*
-		 * Do we really change anything ?
-		 */
-		if (pte_val(old_pte) != pte_val(new_pte)) {
-			set_pte_atomic(kpte, new_pte);
-			cpa->flags |= CPA_FLUSHTLB;
-		}
-		cpa->numpages = 1;
-		return 0;
-	}
-
-	/*
-	 * Check, whether we can keep the large page intact
-	 * and just change the pte:
-	 */
-	do_split = should_split_large_page(kpte, address, cpa);
-	/*
-	 * When the range fits into the existing large page,
-	 * return. cp->numpages and cpa->tlbflush have been updated in
-	 * try_large_page:
-	 */
-	if (do_split <= 0)
-		return do_split;
-
-	/*
-	 * We have to split the large page:
-	 */
-	err = split_large_page(cpa, kpte, address);
-	if (!err)
-		goto repeat;
-
-	return err;
-}
-
-static int __change_page_attr_set_clr(struct cpa_data *cpa, int primary);
-
-/*
- * Check the directmap and "high kernel map" 'aliases'.
- */
-static int cpa_process_alias(struct cpa_data *cpa)
-{
-	struct cpa_data alias_cpa;
-	unsigned long laddr = (unsigned long)__va(cpa->pfn << PAGE_SHIFT);
-	unsigned long vaddr;
-	int ret;
-
-	if (!pfn_range_is_mapped(cpa->pfn, cpa->pfn + 1))
-		return 0;
-
-	/*
-	 * No need to redo, when the primary call touched the direct
-	 * mapping already:
-	 */
-	vaddr = __cpa_addr(cpa, cpa->curpage);
-	if (!(within(vaddr, PAGE_OFFSET,
-		    PAGE_OFFSET + (max_pfn_mapped << PAGE_SHIFT)))) {
-
-		alias_cpa = *cpa;
-		alias_cpa.vaddr = &laddr;
-		alias_cpa.curpage = 0;
-
-		/* Directmap always has NX set, do not modify. */
-		if (__supported_pte_mask & _PAGE_NX) {
-			alias_cpa.mask_clr.pgprot &= ~_PAGE_NX;
-			alias_cpa.mask_set.pgprot &= ~_PAGE_NX;
-		}
-
-		cpa->force_flush_all = 1;
-
-		ret = __change_page_attr_set_clr(&alias_cpa, 0);
-		if (ret)
-			return ret;
-	}
-
-#ifdef CONFIG_X86_64
-	/*
-	 * If the primary call didn't touch the high mapping already
-	 * and the physical address is inside the kernel map, we need
-	 * to touch the high mapped kernel as well:
-	 */
-	if (!within(vaddr, (unsigned long)_text,
-		    roundup(_brk_end, PMD_SIZE)) &&
-	    __cpa_pfn_in_highmap(cpa->pfn)) {
-		unsigned long temp_cpa_vaddr = (cpa->pfn << PAGE_SHIFT) +
-					       __START_KERNEL_map - phys_base;
-		alias_cpa = *cpa;
-		alias_cpa.vaddr = &temp_cpa_vaddr;
-		alias_cpa.curpage = 0;
-
-		/*
-		 * [_text, _brk_end) also covers data, do not modify NX except
-		 * in cases where the highmap is the primary target.
-		 */
-		if (__supported_pte_mask & _PAGE_NX) {
-			alias_cpa.mask_clr.pgprot &= ~_PAGE_NX;
-			alias_cpa.mask_set.pgprot &= ~_PAGE_NX;
-		}
-
-		cpa->force_flush_all = 1;
-
-		ret = __change_page_attr_set_clr(&alias_cpa, 0);
-		if (ret)
-			return ret;
-	}
-#endif
-
-	return 0;
-}
-
-static int __change_page_attr_set_clr(struct cpa_data *cpa, int primary)
-{
-	unsigned long numpages = cpa->numpages;
-	unsigned long rempages = numpages;
-	int ret = 0;
-
-	/*
-	 * No changes, easy!
-	 */
-	if (!(pgprot_val(cpa->mask_set) | pgprot_val(cpa->mask_clr)) &&
-	    !cpa->force_split)
-		return ret;
-
-	while (rempages) {
-		/*
-		 * Store the remaining nr of pages for the large page
-		 * preservation check.
-		 */
-		cpa->numpages = rempages;
-
-		scoped_guard(spinlock, &cpa_lock)
-			ret = __change_page_attr(cpa, primary);
-		if (ret)
-			goto out;
-
-		if (primary && !(cpa->flags & CPA_NO_CHECK_ALIAS)) {
-			ret = cpa_process_alias(cpa);
-			if (ret)
-				goto out;
-		}
-
-		/*
-		 * Adjust the number of pages with the result of the
-		 * CPA operation. Either a large page has been
-		 * preserved or a single page update happened.
-		 */
-		BUG_ON(cpa->numpages > rempages || !cpa->numpages);
-		rempages -= cpa->numpages;
-		cpa->curpage += cpa->numpages;
-	}
-
-out:
-	/* Restore the original numpages */
-	cpa->numpages = numpages;
-	return ret;
-}
-
 static int change_page_attr_set_clr(unsigned long *addr, int numpages,
 				    pgprot_t mask_set, pgprot_t mask_clr,
 				    int force_split, int in_flag)
 {
-	struct cpa_data cpa;
-	int ret, cache;
+	struct cpa_data cpa = {
+		.numpages = numpages,
+		.mask_set = mask_set,
+		.mask_clr = mask_clr,
+	};
+	pgprotval_t changed;
 
-	memset(&cpa, 0, sizeof(cpa));
-
-	/*
-	 * Check, if we are requested to set a not supported
-	 * feature.  Clearing non-supported features is OK.
-	 */
-	mask_set = canon_pgprot(mask_set);
-
-	if (!pgprot_val(mask_set) && !pgprot_val(mask_clr) && !force_split)
-		return 0;
-
-	/* Ensure we are PAGE_SIZE aligned */
-	if (*addr & ~PAGE_MASK) {
-		*addr &= PAGE_MASK;
-		/*
-		 * People should not be passing in unaligned addresses:
-		 */
-		WARN_ON_ONCE(1);
-	}
-
-	/* Must avoid aliasing mappings in the highmem code */
-	kmap_flush_unused();
-
-	vm_unmap_aliases();
-
-	cpa.vaddr = addr;
-	cpa.numpages = numpages;
-	cpa.mask_set = mask_set;
-	cpa.mask_clr = mask_clr;
-	cpa.flags = in_flag;
-	cpa.curpage = 0;
-	cpa.force_split = force_split;
-
-	ret = __change_page_attr_set_clr(&cpa, 1);
+	if (in_flag & CPA_NO_CHECK_ALIAS)
+		cpa.flags |= CPA_REQ_NO_CHECK_ALIAS;
+	if (force_split)
+		cpa.flags |= CPA_REQ_SPLIT;
 
 	/*
-	 * Check whether we really changed something:
+	 * Cache mode changes for memtype may run into holes in the direct
+	 * map, and PTI changes the global bit up to the end of the PMD that
+	 * maps the end of the kernel image.
 	 */
-	if (!(cpa.flags & CPA_FLUSHTLB))
-		goto out;
+	changed = pgprot_val(cpa.mask_set) | pgprot_val(cpa.mask_clr);
+	if (changed & (_PAGE_CACHE_MASK | _PAGE_GLOBAL))
+		cpa.flags |= CPA_REQ_SKIP_HOLES;
 
-	/*
-	 * No need to flush, when we did not set any of the caching
-	 * attributes:
-	 */
-	cache = !!pgprot2cachemode(mask_set);
-
-	/*
-	 * On error; flush everything to be sure.
-	 */
-	if (ret) {
-		cpa_flush_all(cache);
-		goto out;
-	}
-
-	cpa_flush(&cpa, cache);
-
-	if (cpa.flags & CPA_COLLAPSE)
-		cpa_collapse_large_pages(&cpa);
-out:
-	return ret;
+	cpa.addr = *addr;
+	return change_page_attr(&cpa);
 }
 
 static inline int change_page_attr_set(unsigned long *addr, int numpages,
@@ -1669,10 +1129,11 @@ static int change_page_attr_pages(struct page **pages, int numpages,
 {
 	struct cpa_flush_req req = { .pages = pages, .numpages = numpages };
 	struct cpa_data cpa = {
-		.mask_set = canon_pgprot(mask_set),
+		.mask_set = mask_set,
 		.mask_clr = mask_clr,
+		.flags = CPA_REQ_SKIP_HOLES,
 	};
-	unsigned long addr;
+	unsigned int state = 0;
 	int i, n, ret = 0;
 
 	if (!pgprot_val(cpa.mask_set) && !pgprot_val(cpa.mask_clr))
@@ -1688,23 +1149,19 @@ static int change_page_attr_pages(struct page **pages, int numpages,
 			continue;
 
 		n = nr_contig_pages(pages + i, numpages - i);
-		addr = (unsigned long)page_address(pages[i]);
-		cpa.vaddr = &addr;
+		cpa.addr = (unsigned long)page_address(pages[i]);
 		cpa.numpages = n;
-		cpa.curpage = 0;
-		ret = __change_page_attr_set_clr(&cpa, 1);
+		cpa.state = 0;
+		ret = change_page_attr_noflush(&cpa);
+		state |= cpa.state;
 		if (ret)
 			break;
 	}
 
-	if (!(cpa.flags & CPA_FLUSHTLB))
+	if (!(state & (CPA_ST_CHANGED | CPA_ST_ALIAS_CHANGED)))
 		return ret;
 
-	req.flush_all = cpa.force_flush_all;
-	/* On error, flush everything to be sure */
-	if (ret)
-		req.flush_all = true;
-
+	req.flush_all = state & CPA_ST_ALIAS_CHANGED;
 	__cpa_flush(&req, !!pgprot2cachemode(cpa.mask_set));
 
 	return ret;
@@ -1858,41 +1315,92 @@ int clear_mce_nospec(unsigned long pfn)
 EXPORT_SYMBOL_GPL(clear_mce_nospec);
 #endif /* CONFIG_X86_64 */
 
-int set_memory_x(unsigned long addr, int numpages)
+const struct cpa_data arch_cpa_ops[CPA_OP_NR] = {
+	[CPA_OP_RO]	= { .mask_clr = __pgprot(_PAGE_RW | _PAGE_DIRTY) },
+	[CPA_OP_RW]	= { .mask_set = __pgprot(_PAGE_RW) },
+	[CPA_OP_X]	= { .mask_clr = __pgprot(_PAGE_NX) },
+	[CPA_OP_NX]	= { .mask_set = __pgprot(_PAGE_NX) },
+	[CPA_OP_ROX]	= { .mask_clr = __pgprot(_PAGE_RW | _PAGE_DIRTY |
+					    _PAGE_NX),
+			    .flags = CPA_REQ_COLLAPSE },
+	[CPA_OP_INVALID] = {
+		.mask_clr = __pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_DIRTY) },
+	[CPA_OP_DEFAULT] = {
+		.mask_set = __pgprot(_PAGE_PRESENT | _PAGE_RW) },
+};
+
+#ifdef CONFIG_PROC_FS
+void arch_report_meminfo(struct seq_file *m)
 {
-	if (!(__supported_pte_mask & _PAGE_NX))
+	unsigned long sizes = BIT(PAGE_SHIFT) | BIT(PMD_SHIFT);
+
+	if (direct_gbpages_enabled())
+		sizes |= BIT(PUD_SHIFT);
+
+	cpa_report_meminfo(m, sizes);
+}
+#endif
+
+void arch_cpa_flush(struct cpa_data *cpa)
+{
+	/*
+	 * No need to flush, when we did not set any of the caching
+	 * attributes:
+	 */
+	int cache = !!pgprot2cachemode(cpa->mask_set);
+
+	if (cpa->state & CPA_ST_NOFLUSH)
+		return;
+	if (!(cpa->state & (CPA_ST_CHANGED | CPA_ST_ALIAS_CHANGED)))
+		return;
+
+	cpa_flush(cpa, cache);
+}
+
+int arch_cpa_process_alias(struct cpa_data *cpa, unsigned long addr,
+			   unsigned long pfn, unsigned long numpages)
+{
+	struct cpa_data alias_cpa;
+	int ret;
+
+	if (!pfn_range_is_mapped(pfn, pfn + 1))
 		return 0;
 
-	return change_page_attr_clear(&addr, numpages, __pgprot(_PAGE_NX));
-}
+	alias_cpa = *cpa;
+	alias_cpa.numpages = numpages;
 
-int set_memory_nx(unsigned long addr, int numpages)
-{
-	if (!(__supported_pte_mask & _PAGE_NX))
-		return 0;
+	/*
+	 * The direct map always has NX set, and the high kernel mapping also
+	 * covers data: the aliases keep their NX bit.
+	 */
+	pgprot_val(alias_cpa.mask_set) &= ~_PAGE_NX;
+	pgprot_val(alias_cpa.mask_clr) &= ~_PAGE_NX;
 
-	return change_page_attr_set(&addr, numpages, __pgprot(_PAGE_NX));
-}
+	/*
+	 * No need to redo, when the primary call touched the direct
+	 * mapping already:
+	 */
+	if (!cpa_is_direct_map(addr)) {
+		alias_cpa.addr = (unsigned long)__va(PFN_PHYS(pfn));
+		ret = cpa_change_alias(cpa, &alias_cpa);
+		if (ret)
+			return ret;
+	}
 
-int set_memory_ro(unsigned long addr, int numpages)
-{
-	return change_page_attr_clear(&addr, numpages, __pgprot(_PAGE_RW | _PAGE_DIRTY));
-}
+#ifdef CONFIG_X86_64
+	/*
+	 * If the primary call didn't touch the high mapping already
+	 * and the physical address is inside the kernel map, we need
+	 * to touch the high mapped kernel as well:
+	 */
+	if (!within(addr, (unsigned long)_text, roundup(_brk_end, PMD_SIZE)) &&
+	    __cpa_pfn_in_highmap(pfn)) {
+		alias_cpa.addr = PFN_PHYS(pfn) + __START_KERNEL_map - phys_base;
+		return cpa_change_alias(cpa, &alias_cpa);
+	}
+#endif
 
-int set_memory_rox(unsigned long addr, int numpages)
-{
-	pgprot_t clr = __pgprot(_PAGE_RW | _PAGE_DIRTY);
-
-	if (__supported_pte_mask & _PAGE_NX)
-		clr.pgprot |= _PAGE_NX;
-
-	return change_page_attr_set_clr(&addr, numpages, __pgprot(0), clr, 0,
-					CPA_COLLAPSE);
-}
-
-int set_memory_rw(unsigned long addr, int numpages)
-{
-	return change_page_attr_set(&addr, numpages, __pgprot(_PAGE_RW));
+	return 0;
 }
 
 int set_memory_np(unsigned long addr, int numpages)
@@ -1946,7 +1454,7 @@ static int __set_memory_enc_pgtable(unsigned long addr, int numpages, bool enc)
 		addr &= PAGE_MASK;
 
 	memset(&cpa, 0, sizeof(cpa));
-	cpa.vaddr = &addr;
+	cpa.addr = addr;
 	cpa.numpages = numpages;
 	cpa.mask_set = enc ? pgprot_encrypted(empty) : pgprot_decrypted(empty);
 	cpa.mask_clr = enc ? pgprot_decrypted(empty) : pgprot_encrypted(empty);
@@ -1964,7 +1472,7 @@ static int __set_memory_enc_pgtable(unsigned long addr, int numpages, bool enc)
 	if (ret)
 		goto vmm_fail;
 
-	ret = __change_page_attr_set_clr(&cpa, 1);
+	ret = change_page_attr_noflush(&cpa);
 
 	/*
 	 * After changing the encryption attribute, we need to flush TLBs again
@@ -2157,52 +1665,6 @@ int set_pages_rw(struct page *page, int numpages)
 	unsigned long addr = (unsigned long)page_address(page);
 
 	return set_memory_rw(addr, numpages);
-}
-
-static int __set_pages_p(struct page *page, int numpages)
-{
-	unsigned long tempaddr = (unsigned long) page_address(page);
-	struct cpa_data cpa = { .vaddr = &tempaddr,
-				.numpages = numpages,
-				.mask_set = __pgprot(_PAGE_PRESENT | _PAGE_RW),
-				.mask_clr = __pgprot(0),
-				.flags = CPA_NO_CHECK_ALIAS };
-
-	/*
-	 * No alias checking needed for setting present flag. otherwise,
-	 * we may need to break large pages for 64-bit kernel text
-	 * mappings (this adds to complexity if we want to do this from
-	 * atomic context especially). Let's keep it simple!
-	 */
-	return __change_page_attr_set_clr(&cpa, 1);
-}
-
-static int __set_pages_np(struct page *page, int numpages)
-{
-	unsigned long tempaddr = (unsigned long) page_address(page);
-	struct cpa_data cpa = { .vaddr = &tempaddr,
-				.numpages = numpages,
-				.mask_set = __pgprot(0),
-				.mask_clr = __pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_DIRTY),
-				.flags = CPA_NO_CHECK_ALIAS };
-
-	/*
-	 * No alias checking needed for setting not present flag. otherwise,
-	 * we may need to break large pages for 64-bit kernel text
-	 * mappings (this adds to complexity if we want to do this from
-	 * atomic context especially). Let's keep it simple!
-	 */
-	return __change_page_attr_set_clr(&cpa, 1);
-}
-
-int set_direct_map_invalid_noflush(struct page *page, unsigned int nr)
-{
-	return __set_pages_np(page, nr);
-}
-
-int set_direct_map_default_noflush(struct page *page, unsigned int nr)
-{
-	return __set_pages_p(page, nr);
 }
 
 #ifdef CONFIG_DEBUG_PAGEALLOC
