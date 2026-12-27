@@ -83,6 +83,12 @@ void arch_cpa_decode_leaf(struct cpa_leaf *leaf);
 void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot);
 void arch_cpa_flush(struct cpa_data *cpa);
 
+#ifndef arch_cpa_flush_split
+static inline void arch_cpa_flush_split(struct cpa_data *cpa)
+{
+}
+#endif
+
 #ifndef arch_cpa_new_prot
 static inline pgprot_t arch_cpa_new_prot(struct cpa_data *cpa,
 					 struct cpa_leaf *leaf)

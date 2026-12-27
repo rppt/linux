@@ -444,6 +444,8 @@ static int __change_page_attr(struct cpa_data *cpa)
 	guard(mutex)(&cpa_lock);
 
 	ret = split_range(cpa);
+	if (cpa->state & CPA_ST_SPLIT)
+		arch_cpa_flush_split(cpa);
 	if (!ret)
 		update_range(cpa);
 
