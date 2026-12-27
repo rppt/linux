@@ -79,7 +79,13 @@ int change_page_attr(struct cpa_data *cpa);
 void direct_map_count_update(unsigned long size, long nr);
 void cpa_report_meminfo(struct seq_file *m, unsigned long sizes);
 
-/* The hooks run with cpa_lock held */
+/* The hooks run with cpa_lock held, except arch_cpa_adjust_masks() */
+#ifndef arch_cpa_adjust_masks
+static inline void arch_cpa_adjust_masks(struct cpa_data *cpa)
+{
+}
+#endif
+
 void arch_cpa_decode_leaf(struct cpa_leaf *leaf);
 void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot);
 void arch_cpa_flush(struct cpa_data *cpa);

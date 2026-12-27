@@ -460,6 +460,7 @@ static int __change_page_attr(struct cpa_data *cpa)
 
 int change_page_attr_noflush(struct cpa_data *cpa)
 {
+	arch_cpa_adjust_masks(cpa);
 	if (request_is_noop(cpa))
 		return 0;
 
@@ -472,6 +473,7 @@ int change_page_attr(struct cpa_data *cpa)
 	if (WARN_ON_ONCE(cpa->addr & ~PAGE_MASK))
 		cpa->addr &= PAGE_MASK;
 
+	arch_cpa_adjust_masks(cpa);
 	if (request_is_noop(cpa))
 		return 0;
 
