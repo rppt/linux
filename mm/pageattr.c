@@ -345,7 +345,10 @@ static int process_alias(struct cpa_data *cpa, struct cpa_leaf *leaf,
 /* A request fails on holes, its aliases needn't map all of its pages */
 static bool skip_holes(struct cpa_data *cpa)
 {
-	return cpa->state & CPA_ST_ALIAS;
+	if (cpa->state & CPA_ST_ALIAS)
+		return true;
+
+	return cpa->flags & CPA_REQ_SKIP_HOLES;
 }
 
 static int split_range(struct cpa_data *cpa)
