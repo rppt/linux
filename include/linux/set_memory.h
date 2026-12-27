@@ -79,6 +79,11 @@ static inline int __must_check set_memory_x(unsigned long addr,  int numpages) {
 static inline int __must_check set_memory_nx(unsigned long addr, int numpages) { return 0; }
 #endif
 
+#ifdef CONFIG_GENERIC_PAGEATTR
+int set_memory_rox(unsigned long addr, int numpages);
+#define set_memory_rox set_memory_rox
+#endif
+
 #ifndef set_memory_rox
 /**
  * set_memory_rox - make a kernel mapping read-only and executable

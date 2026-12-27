@@ -10,6 +10,7 @@
 #include <linux/pgalloc.h>
 #include <linux/highmem.h>
 #include <linux/vmalloc.h>
+#include <linux/set_memory.h>
 #include <kunit/static_stub.h>
 
 /*
@@ -188,6 +189,8 @@ static int process_alias(struct cpa_data *cpa, struct cpa_leaf *leaf,
 
 	if (cpa->state & CPA_ST_ALIAS)
 		return 0;
+	if (cpa->flags & CPA_REQ_NO_CHECK_ALIAS)
+		return 0;
 
 	return arch_cpa_process_alias(cpa, addr, pfn, numpages);
 }
@@ -297,6 +300,15 @@ static int __change_page_attr(struct cpa_data *cpa)
 	return ret;
 }
 
+int change_page_attr_noflush(struct cpa_data *cpa)
+{
+	if (request_is_noop(cpa))
+		return 0;
+
+	cpa->state |= CPA_ST_NOFLUSH;
+	return __change_page_attr(cpa);
+}
+
 int change_page_attr(struct cpa_data *cpa)
 {
 	if (WARN_ON_ONCE(cpa->addr & ~PAGE_MASK))
@@ -314,3 +326,65 @@ int change_page_attr(struct cpa_data *cpa)
 
 	return __change_page_attr(cpa);
 }
+
+static int set_memory_op(unsigned long addr, int numpages, enum cpa_op op)
+{
+	struct cpa_data cpa = arch_cpa_ops[op];
+
+	cpa.addr = addr;
+	cpa.numpages = numpages;
+
+	return change_page_attr(&cpa);
+}
+
+int set_memory_ro(unsigned long addr, int numpages)
+{
+	return set_memory_op(addr, numpages, CPA_OP_RO);
+}
+
+int set_memory_rw(unsigned long addr, int numpages)
+{
+	return set_memory_op(addr, numpages, CPA_OP_RW);
+}
+
+int set_memory_x(unsigned long addr, int numpages)
+{
+	return set_memory_op(addr, numpages, CPA_OP_X);
+}
+
+int set_memory_nx(unsigned long addr, int numpages)
+{
+	return set_memory_op(addr, numpages, CPA_OP_NX);
+}
+
+int set_memory_rox(unsigned long addr, int numpages)
+{
+	return set_memory_op(addr, numpages, CPA_OP_ROX);
+}
+
+#ifdef CONFIG_ARCH_HAS_SET_DIRECT_MAP
+static int set_direct_map_op(struct page *page, unsigned int nr,
+			     enum cpa_op op)
+{
+	struct cpa_data cpa = arch_cpa_ops[op];
+
+	if (!can_set_direct_map())
+		return 0;
+
+	cpa.addr = (unsigned long)page_address(page);
+	cpa.numpages = nr;
+	cpa.flags |= CPA_REQ_NO_CHECK_ALIAS;
+
+	return change_page_attr_noflush(&cpa);
+}
+
+int set_direct_map_invalid_noflush(struct page *page, unsigned int nr)
+{
+	return set_direct_map_op(page, nr, CPA_OP_INVALID);
+}
+
+int set_direct_map_default_noflush(struct page *page, unsigned int nr)
+{
+	return set_direct_map_op(page, nr, CPA_OP_DEFAULT);
+}
+#endif

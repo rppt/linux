@@ -10,6 +10,7 @@ struct cpa_data {
 	pgprot_t	mask_set;
 	pgprot_t	mask_clr;
 	unsigned long	numpages;
+	unsigned int	flags;
 	unsigned int	state;
 };
 
@@ -22,6 +23,9 @@ struct cpa_leaf {
 	pgprot_t		prot;
 };
 
+/* cpa_data::flags */
+#define CPA_REQ_NO_CHECK_ALIAS	0x01 /* Do not change the aliases */
+
 /*
  * cpa_data::state, bits from 0x100 up belong to the architecture. The walks
  * set CPA_ST_UPDATE_WALK and CPA_ST_ALIAS, the rest tells arch_cpa_flush()
@@ -32,6 +36,20 @@ struct cpa_leaf {
 #define CPA_ST_CHANGED		0x04 /* a mapping in the range changed */
 #define CPA_ST_ALIAS_CHANGED	0x08 /* a mapping in an alias changed */
 #define CPA_ST_SPLIT		0x10 /* a large page was split */
+#define CPA_ST_NOFLUSH		0x20 /* the caller flushes the range */
+
+enum cpa_op {
+	CPA_OP_RO,
+	CPA_OP_RW,
+	CPA_OP_X,
+	CPA_OP_NX,
+	CPA_OP_ROX,
+	CPA_OP_INVALID,
+	CPA_OP_DEFAULT,
+	CPA_OP_NR
+};
+
+extern const struct cpa_data arch_cpa_ops[CPA_OP_NR];
 
 #include <asm/pageattr.h>
 
@@ -46,6 +64,7 @@ static inline pgprot_t cpa_req_prot(struct cpa_data *cpa, struct cpa_leaf *leaf)
 }
 
 int cpa_change_alias(struct cpa_data *cpa, struct cpa_data *alias);
+int change_page_attr_noflush(struct cpa_data *cpa);
 int change_page_attr(struct cpa_data *cpa);
 
 /* The hooks run with cpa_lock held */
