@@ -6,6 +6,7 @@
 #include <linux/pageattr.h>
 #include <linux/pgtable.h>
 #include <linux/vmalloc.h>
+#include <linux/cacheflush.h>
 #include <asm/tlbflush.h>
 #include <asm/bitops.h>
 #include <asm/set_memory.h>
@@ -38,8 +39,26 @@ const struct cpa_data arch_cpa_ops[CPA_OP_NR] = {
 		.mask_clr = __pgprot(_PAGE_EXEC) },
 };
 
+#ifdef CONFIG_64BIT
+static void mark_direct_map_valid(unsigned long start, unsigned long end)
+{
+	mark_new_valid_map();
+}
+#else
+/*
+ * A hart may cache an invalid translation, and only 64-bit can defer the
+ * sfence.vma for a new valid mapping to the page fault handler.
+ */
+static void mark_direct_map_valid(unsigned long start, unsigned long end)
+{
+	flush_tlb_kernel_range(start, end);
+}
+#endif
+
 void arch_cpa_flush(struct cpa_data *cpa)
 {
+	unsigned long end = cpa->addr + cpa->numpages * PAGE_SIZE;
+
 	/*
 	 * A split changes a non-leaf entry, and the linear map alias of a
 	 * range is scattered.
@@ -49,8 +68,17 @@ void arch_cpa_flush(struct cpa_data *cpa)
 		return;
 	}
 
-	flush_tlb_kernel_range(cpa->addr,
-			       cpa->addr + cpa->numpages * PAGE_SIZE);
+	/*
+	 * The callers of set_direct_map_*() flush after invalidating a range,
+	 * but not after making it valid again.
+	 */
+	if (cpa->state & CPA_ST_NOFLUSH) {
+		if (pgprot_val(cpa->mask_set) & _PAGE_PRESENT)
+			mark_direct_map_valid(cpa->addr, end);
+		return;
+	}
+
+	flush_tlb_kernel_range(cpa->addr, end);
 }
 
 #ifdef CONFIG_64BIT
