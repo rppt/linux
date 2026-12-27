@@ -173,6 +173,7 @@ extern int sysctl_hugetlb_shm_group __read_mostly;
 
 void hugetlb_bootmem_struct_page_init(void);
 void hugetlb_bootmem_alloc(void);
+unsigned long hugetlb_boot_pool_pages(void);
 extern nodemask_t hugetlb_bootmem_nodes;
 void hugetlb_bootmem_set_nodes(void);
 
@@ -1332,6 +1333,11 @@ static inline bool hugetlbfs_pagecache_present(
 
 static inline void hugetlb_bootmem_alloc(void)
 {
+}
+
+static inline unsigned long hugetlb_boot_pool_pages(void)
+{
+	return 0;
 }
 
 static inline void hugetlb_bootmem_struct_page_init(void)

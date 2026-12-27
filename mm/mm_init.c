@@ -1336,6 +1336,7 @@ static void __init reset_memoryless_node_totalpages(struct pglist_data *pgdat)
 static void __init calc_nr_kernel_pages(void)
 {
 	unsigned long start_pfn, end_pfn, kernel_end_pfn;
+	unsigned long nr_other_pages = 0, nr_hugetlb_pages;
 	phys_addr_t start_addr, end_addr;
 	int nid;
 	u64 u;
@@ -1355,7 +1356,18 @@ static void __init calc_nr_kernel_pages(void)
 #endif
 		kernel_end_pfn = max(kernel_end_pfn, start_pfn);
 		nr_kernel_pages += kernel_end_pfn - start_pfn;
+		nr_other_pages += end_pfn - kernel_end_pfn;
 	}
+
+	/*
+	 * Huge page pools allocated by hugetlb_init() use ZONE_MOVABLE and
+	 * ZONE_HIGHMEM first, only the rest comes from the kernel memory.
+	 * Keep at least 1/16 of the kernel memory if the pools don't fit.
+	 */
+	nr_hugetlb_pages = hugetlb_boot_pool_pages();
+	if (nr_hugetlb_pages > nr_other_pages)
+		nr_kernel_pages -= min(nr_hugetlb_pages - nr_other_pages,
+				       nr_kernel_pages - (nr_kernel_pages >> 4));
 }
 
 static void __init calculate_node_totalpages(struct pglist_data *pgdat,

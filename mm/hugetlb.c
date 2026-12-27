@@ -4576,6 +4576,40 @@ void __init hugetlb_bootmem_alloc(void)
 	}
 }
 
+/**
+ * hugetlb_boot_pool_pages - number of pages in boot time pools of huge pages
+ *
+ * Huge pages that are not gigantic are allocated from the buddy allocator
+ * by hugetlb_init(). Calculate how many pages these pools will take based
+ * on the command line parameters.
+ *
+ * Return: number of base pages that will be allocated for huge page pools
+ * by hugetlb_init().
+ */
+unsigned long __init hugetlb_boot_pool_pages(void)
+{
+	unsigned long nr_pages = 0;
+	struct hstate *h;
+
+	if (!hugepages_supported())
+		return 0;
+
+	for_each_hstate(h) {
+		if (hstate_is_gigantic(h))
+			continue;
+		/* hugetlb_init() overrides it with default_hstate_max_huge_pages */
+		if (default_hstate_max_huge_pages &&
+		    huge_page_order(h) == HUGETLB_PAGE_ORDER)
+			continue;
+		nr_pages += h->max_huge_pages << huge_page_order(h);
+	}
+
+	if (HUGETLB_PAGE_ORDER <= MAX_PAGE_ORDER)
+		nr_pages += default_hstate_max_huge_pages << HUGETLB_PAGE_ORDER;
+
+	return nr_pages;
+}
+
 /*
  * hugepage_alloc_threads command line parsing.
  *
