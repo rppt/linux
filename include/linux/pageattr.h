@@ -27,6 +27,7 @@ struct cpa_leaf {
 
 /* cpa_data::flags */
 #define CPA_REQ_NO_CHECK_ALIAS	0x01 /* Do not change the aliases */
+#define CPA_REQ_SPLIT		0x02 /* Split all the large pages */
 
 /*
  * cpa_data::state, bits from 0x100 up belong to the architecture. The walks

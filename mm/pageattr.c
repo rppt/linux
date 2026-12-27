@@ -242,6 +242,8 @@ static bool should_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 
 	if (leaf->size == PAGE_SIZE)
 		return false;
+	if (cpa->flags & CPA_REQ_SPLIT)
+		return true;
 	if (pgprot_val(prot) == pgprot_val(leaf->prot))
 		return false;
 	if (partial_leaf(cpa, leaf))
@@ -426,6 +428,9 @@ int cpa_change_alias(struct cpa_data *cpa, struct cpa_data *alias)
 
 static bool request_is_noop(struct cpa_data *cpa)
 {
+	if (cpa->flags & CPA_REQ_SPLIT)
+		return false;
+
 	return !(pgprot_val(cpa->mask_set) | pgprot_val(cpa->mask_clr));
 }
 
