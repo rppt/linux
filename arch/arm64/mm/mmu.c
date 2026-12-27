@@ -160,11 +160,22 @@ static void init_clear_pgtable(void *table)
 	dsb(ishst);
 }
 
-static void init_pte(pte_t *ptep, unsigned long addr, unsigned long end,
-		     phys_addr_t phys, pgprot_t prot)
+/* The same walkers map the linear map, the kernel image and EFI */
+static void linear_map_count(unsigned long addr, unsigned long size, long nr)
 {
+	if (nr && __is_lm_address(addr))
+		direct_map_count_update(size, nr);
+}
+
+static unsigned int init_pte(pte_t *ptep, unsigned long addr,
+			     unsigned long end, phys_addr_t phys, pgprot_t prot)
+{
+	unsigned int nr = 0;
+
 	do {
 		pte_t old_pte = __ptep_get(ptep);
+
+		nr += pte_none(old_pte);
 
 		/*
 		 * Required barriers to make this visible to the table walker
@@ -181,6 +192,8 @@ static void init_pte(pte_t *ptep, unsigned long addr, unsigned long end,
 
 		phys += PAGE_SIZE;
 	} while (ptep++, addr += PAGE_SIZE, addr != end);
+
+	return nr;
 }
 
 static bool pte_range_has_valid_noncont(pte_t *ptep)
@@ -200,6 +213,8 @@ static int alloc_init_cont_pte(pmd_t *pmdp, unsigned long addr,
 			       phys_addr_t (*pgtable_alloc)(enum pgtable_level),
 			       int flags)
 {
+	unsigned int nr_ptes = 0, nr_groups = 0, nr;
+	unsigned long start = addr;
 	unsigned long next;
 	pmd_t pmd = READ_ONCE(*pmdp);
 	pte_t *ptep;
@@ -235,11 +250,18 @@ static int alloc_init_cont_pte(pmd_t *pmdp, unsigned long addr,
 		    !pte_range_has_valid_noncont(ptep))
 			__prot = __pgprot(pgprot_val(prot) | PTE_CONT);
 
-		init_pte(ptep, addr, next, phys, __prot);
+		nr = init_pte(ptep, addr, next, phys, __prot);
+		if (pgprot_val(__prot) & PTE_CONT)
+			nr_groups += nr / CONT_PTES;
+		else
+			nr_ptes += nr;
 
 		ptep += pte_index(next) - pte_index(addr);
 		phys += next - addr;
 	} while (addr = next, addr != end);
+
+	linear_map_count(start, PAGE_SIZE, nr_ptes);
+	linear_map_count(start, CONT_PTE_SIZE, nr_groups);
 
 	/*
 	 * Note: barriers and maintenance necessary to clear the fixmap slot
@@ -255,7 +277,10 @@ static int init_pmd(pmd_t *pmdp, unsigned long addr, unsigned long end,
 		    phys_addr_t phys, pgprot_t prot,
 		    phys_addr_t (*pgtable_alloc)(enum pgtable_level), int flags)
 {
+	unsigned long start = addr;
 	unsigned long next;
+	unsigned int nr = 0;
+	int ret = 0;
 
 	do {
 		pmd_t old_pmd = READ_ONCE(*pmdp);
@@ -267,6 +292,7 @@ static int init_pmd(pmd_t *pmdp, unsigned long addr, unsigned long end,
 		    (flags & NO_BLOCK_MAPPINGS) == 0 &&
 		    !pmd_table(old_pmd)) {
 			WARN_ON(!pmd_set_huge(pmdp, phys, prot));
+			nr += pmd_none(old_pmd);
 
 			/*
 			 * After the PMD entry has been populated once, we
@@ -275,12 +301,10 @@ static int init_pmd(pmd_t *pmdp, unsigned long addr, unsigned long end,
 			BUG_ON(!pgattr_change_is_safe(pmd_val(old_pmd),
 						      READ_ONCE(pmd_val(*pmdp))));
 		} else {
-			int ret;
-
 			ret = alloc_init_cont_pte(pmdp, addr, next, phys, prot,
 						  pgtable_alloc, flags);
 			if (ret)
-				return ret;
+				goto out;
 
 			VM_WARN_ON_ONCE(pmd_val(old_pmd) != 0 &&
 					pmd_val(old_pmd) != READ_ONCE(pmd_val(*pmdp)));
@@ -288,7 +312,13 @@ static int init_pmd(pmd_t *pmdp, unsigned long addr, unsigned long end,
 		phys += next - addr;
 	} while (pmdp++, addr = next, addr != end);
 
-	return 0;
+out:
+	if (pgprot_val(prot) & PTE_CONT)
+		linear_map_count(start, CONT_PMD_SIZE, nr / CONT_PMDS);
+	else
+		linear_map_count(start, PMD_SIZE, nr);
+
+	return ret;
 }
 
 static bool pmd_range_has_valid_noncont(pmd_t *pmdp)
@@ -366,6 +396,8 @@ static int alloc_init_pud(p4d_t *p4dp, unsigned long addr, unsigned long end,
 			  phys_addr_t (*pgtable_alloc)(enum pgtable_level),
 			  int flags)
 {
+	unsigned long start = addr;
+	unsigned int nr = 0;
 	int ret = 0;
 	unsigned long next;
 	p4d_t p4d = READ_ONCE(*p4dp);
@@ -403,6 +435,7 @@ static int alloc_init_pud(p4d_t *p4dp, unsigned long addr, unsigned long end,
 		    (flags & NO_BLOCK_MAPPINGS) == 0 &&
 		    !pud_table(old_pud)) {
 			WARN_ON(!pud_set_huge(pudp, phys, prot));
+			nr += pud_none(old_pud);
 
 			/*
 			 * After the PUD entry has been populated once, we
@@ -423,6 +456,7 @@ static int alloc_init_pud(p4d_t *p4dp, unsigned long addr, unsigned long end,
 	} while (pudp++, addr = next, addr != end);
 
 out:
+	linear_map_count(start, PUD_SIZE, nr);
 	pud_clear_fixmap();
 
 	return ret;
@@ -753,6 +787,13 @@ int arch_cpa_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf,
 	return ret;
 }
 
+static void linear_map_count_split(unsigned long addr, unsigned long size,
+				   unsigned long new_size)
+{
+	linear_map_count(addr, size, -1);
+	linear_map_count(addr, new_size, size / new_size);
+}
+
 static int split_to_ptes_pud_entry(pud_t *pudp, unsigned long addr,
 				   unsigned long next, struct mm_walk *walk)
 {
@@ -760,8 +801,11 @@ static int split_to_ptes_pud_entry(pud_t *pudp, unsigned long addr,
 	pud_t pud = pudp_get(pudp);
 	int ret = 0;
 
-	if (pud_leaf(pud))
+	if (pud_leaf(pud)) {
 		ret = split_pud(pudp, pud, gfp, false);
+		if (!ret)
+			linear_map_count_split(addr, PUD_SIZE, PMD_SIZE);
+	}
 
 	return ret;
 }
@@ -774,9 +818,13 @@ static int split_to_ptes_pmd_entry(pmd_t *pmdp, unsigned long addr,
 	int ret = 0;
 
 	if (pmd_leaf(pmd)) {
-		if (pmd_cont(pmd))
+		if (pmd_cont(pmd)) {
 			split_contpmd(pmdp);
+			linear_map_count_split(addr, CONT_PMD_SIZE, PMD_SIZE);
+		}
 		ret = split_pmd(pmdp, pmd, gfp, false);
+		if (!ret)
+			linear_map_count_split(addr, PMD_SIZE, PAGE_SIZE);
 
 		/*
 		 * We have split the pmd directly to ptes so there is no need to
@@ -793,8 +841,10 @@ static int split_to_ptes_pte_entry(pte_t *ptep, unsigned long addr,
 {
 	pte_t pte = __ptep_get(ptep);
 
-	if (pte_cont(pte))
+	if (pte_cont(pte)) {
 		split_contpte(ptep);
+		linear_map_count_split(addr, CONT_PTE_SIZE, PAGE_SIZE);
+	}
 
 	return 0;
 }
@@ -1412,6 +1462,10 @@ static void unmap_hotplug_pte_range(pmd_t *pmdp, unsigned long addr,
 
 		WARN_ON(!pte_present(pte));
 		__pte_clear(&init_mm, addr, ptep);
+		if (!pte_cont(pte))
+			linear_map_count(addr, PAGE_SIZE, -1);
+		else if (IS_ALIGNED(addr, CONT_PTE_SIZE))
+			linear_map_count(addr, CONT_PTE_SIZE, -1);
 		if (free_mapped) {
 			/* CONT blocks are not supported in the vmemmap */
 			WARN_ON(pte_cont(pte));
@@ -1440,6 +1494,10 @@ static void unmap_hotplug_pmd_range(pud_t *pudp, unsigned long addr,
 		WARN_ON(!pmd_present(pmd));
 		if (pmd_leaf(pmd)) {
 			pmd_clear(pmdp);
+			if (!pmd_cont(pmd))
+				linear_map_count(addr, PMD_SIZE, -1);
+			else if (IS_ALIGNED(addr, CONT_PMD_SIZE))
+				linear_map_count(addr, CONT_PMD_SIZE, -1);
 			if (free_mapped) {
 				/* CONT blocks are not supported in the vmemmap */
 				WARN_ON(pmd_cont(pmd));
@@ -1478,6 +1536,7 @@ static void unmap_hotplug_pud_range(p4d_t *p4dp, unsigned long addr,
 		WARN_ON(!pud_present(pud));
 		if (pud_leaf(pud)) {
 			pud_clear(pudp);
+			linear_map_count(addr, PUD_SIZE, -1);
 			if (free_mapped) {
 				/* See comment in unmap_hotplug_pmd_range(). */
 				flush_tlb_kernel_range(addr, addr + PAGE_SIZE);

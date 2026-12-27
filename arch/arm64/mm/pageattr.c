@@ -9,6 +9,7 @@
 #include <linux/sched.h>
 #include <linux/vmalloc.h>
 #include <linux/pageattr.h>
+#include <linux/proc_fs.h>
 
 #include <asm/cacheflush.h>
 #include <asm/pgtable-prot.h>
@@ -32,6 +33,20 @@ bool can_set_direct_map(void)
 	return rodata_full || debug_pagealloc_enabled() ||
 		arm64_kfence_can_set_direct_map() || is_realm_world();
 }
+
+#ifdef CONFIG_PROC_FS
+/* The leaf sizes that the linear map can have */
+void arch_report_meminfo(struct seq_file *m)
+{
+	unsigned long sizes = BIT(PAGE_SHIFT) | BIT(CONT_PTE_SHIFT) |
+			      BIT(PMD_SHIFT) | BIT(CONT_PMD_SHIFT);
+
+	if (pud_sect_supported())
+		sizes |= BIT(PUD_SHIFT);
+
+	cpa_report_meminfo(m, sizes);
+}
+#endif
 
 const struct cpa_data arch_cpa_ops[CPA_OP_NR] = {
 	[CPA_OP_RO]	= { .mask_set = __pgprot(PTE_RDONLY),
