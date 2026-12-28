@@ -133,6 +133,20 @@ static inline void arch_cpa_collapse(struct cpa_data *cpa)
 }
 #endif
 
+/*
+ * A request changes the page tables between arch_cpa_begin() and
+ * arch_cpa_end(), and it may sleep there to allocate page tables.
+ */
+#ifndef arch_cpa_begin
+static inline void arch_cpa_begin(void)
+{
+}
+
+static inline void arch_cpa_end(void)
+{
+}
+#endif
+
 #ifndef cpa_is_direct_map
 static inline bool cpa_is_direct_map(unsigned long addr)
 {

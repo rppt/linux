@@ -465,11 +465,13 @@ static int __change_page_attr(struct cpa_data *cpa)
 
 	guard(mutex)(&cpa_lock);
 
+	arch_cpa_begin();
 	ret = split_range(cpa);
 	if (cpa->state & CPA_ST_SPLIT)
 		arch_cpa_flush_split(cpa);
 	if (!ret)
 		update_range(cpa);
+	arch_cpa_end();
 
 	if (cpa->state & (CPA_ST_CHANGED | CPA_ST_ALIAS_CHANGED | CPA_ST_SPLIT))
 		arch_cpa_flush(cpa);
