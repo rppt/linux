@@ -18,4 +18,11 @@ bool kernel_page_present(struct page *page);
 int set_direct_map_default_noflush(struct page *page, unsigned int nr);
 int set_direct_map_invalid_noflush(struct page *page, unsigned int nr);
 
+/* The direct mapping windows can't change */
+static inline bool can_set_direct_map(void)
+{
+	return false;
+}
+#define can_set_direct_map can_set_direct_map
+
 #endif /* _ASM_LOONGARCH_SET_MEMORY_H */
