@@ -1370,8 +1370,17 @@ void arch_cpa_flush(struct cpa_data *cpa, const struct cpa_flush_info *flush)
 	 * attributes:
 	 */
 	int cache = !!pgprot2cachemode(cpa->mask_set);
+	bool flush_all = flush->alias;
 
-	cpa_flush(cpa, flush->alias, cache);
+	/*
+	 * Outside the direct map, flush everything also when the alias did not
+	 * change: flushing each page costs more from a few pages on.
+	 */
+	if (!within(cpa->addr, PAGE_OFFSET,
+		    PAGE_OFFSET + (max_pfn_mapped << PAGE_SHIFT)))
+		flush_all = true;
+
+	cpa_flush(cpa, flush_all, cache);
 }
 
 int set_memory_np(unsigned long addr, int numpages)
