@@ -539,6 +539,12 @@ int change_page_attr_noflush(struct cpa_data *cpa,
 	if (request_is_noop(cpa))
 		return 0;
 
+	ret = arch_cpa_check_range(cpa);
+	if (ret > 0)
+		return 0;
+	if (ret)
+		return ret;
+
 	scoped_guard(mutex, &cpa_lock)
 		ret = __change_page_attr(cpa, &flush);
 
@@ -560,6 +566,12 @@ int change_page_attr(struct cpa_data *cpa)
 
 	if (request_is_noop(cpa))
 		return 0;
+
+	ret = arch_cpa_check_range(cpa);
+	if (ret > 0)
+		return 0;
+	if (ret)
+		return ret;
 
 	/*
 	 * Unused kmaps and lazily unmapped vmap areas may still map the pages

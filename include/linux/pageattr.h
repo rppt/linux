@@ -128,6 +128,17 @@ static inline void arch_cpa_flush_split(void)
 }
 #endif
 
+/*
+ * 0 when the page tables map @cpa's range, 1 when the architecture maps it
+ * without them and the request does nothing, or the error it fails with
+ */
+#ifndef arch_cpa_check_range
+static inline int arch_cpa_check_range(struct cpa_data *cpa)
+{
+	return 0;
+}
+#endif
+
 /* The part of @prot that @leaf allows, a large leaf allowing less is split */
 #ifndef arch_cpa_adjust_prot
 static inline pgprot_t arch_cpa_adjust_prot(const struct cpa_leaf *leaf,
