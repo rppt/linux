@@ -236,12 +236,8 @@ static bool partial_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 
 static pgprot_t cpa_req_prot(struct cpa_data *cpa, struct cpa_leaf *leaf)
 {
-	pgprot_t prot = leaf->prot;
-
-	pgprot_val(prot) &= ~pgprot_val(cpa->mask_clr);
-	pgprot_val(prot) |= pgprot_val(cpa->mask_set);
-
-	return prot;
+	return __pgprot((pgprot_val(leaf->prot) & ~pgprot_val(cpa->mask_clr)) |
+			pgprot_val(cpa->mask_set));
 }
 
 static bool should_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
@@ -425,8 +421,8 @@ static bool make_alias_request(struct cpa_data *cpa, struct cpa_leaf *leaf,
 	*req = *cpa;
 	req->addr = start;
 	req->numpages = nr;
-	pgprot_val(req->mask_set) &= pgprot_val(bits);
-	pgprot_val(req->mask_clr) &= pgprot_val(bits);
+	req->mask_set = __pgprot(pgprot_val(cpa->mask_set) & pgprot_val(bits));
+	req->mask_clr = __pgprot(pgprot_val(cpa->mask_clr) & pgprot_val(bits));
 	/* Aliases may have holes and never follow other aliases */
 	req->flags |= CPA_REQ_NO_CHECK_ALIAS | CPA_REQ_SKIP_HOLES;
 
