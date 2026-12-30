@@ -512,14 +512,6 @@ static void update_range(struct cpa_data *cpa, struct cpa_flush_info *flush)
 	}
 }
 
-static bool flush_info_empty(struct cpa_flush_info *flush)
-{
-	if (flush->split)
-		return false;
-
-	return !cpa_leaves_changed(flush);
-}
-
 static int __change_page_attr(struct cpa_data *cpa,
 			      struct cpa_flush_info *flush)
 {
@@ -541,22 +533,19 @@ static int __change_page_attr(struct cpa_data *cpa,
 int change_page_attr_noflush(struct cpa_data *cpa,
 			     struct cpa_flush_info *changed)
 {
-	struct cpa_flush_info split = { .split = true };
 	struct cpa_flush_info flush = { };
 	int ret;
 
 	if (request_is_noop(cpa))
 		return 0;
 
-	guard(mutex)(&cpa_lock);
-	ret = __change_page_attr(cpa, &flush);
+	scoped_guard(mutex, &cpa_lock)
+		ret = __change_page_attr(cpa, &flush);
+
 	if (changed) {
 		span_add(&changed->range, flush.range.start, flush.range.end);
 		changed->alias |= flush.alias;
 	}
-
-	if (flush.split)
-		arch_cpa_flush(cpa, &split);
 
 	return ret;
 }
@@ -579,13 +568,17 @@ int change_page_attr(struct cpa_data *cpa)
 	kmap_flush_unused();
 	vm_unmap_aliases();
 
-	guard(mutex)(&cpa_lock);
-	ret = __change_page_attr(cpa, &flush);
-	if (!flush_info_empty(&flush))
+	scoped_guard(mutex, &cpa_lock)
+		ret = __change_page_attr(cpa, &flush);
+
+	if (cpa_leaves_changed(&flush))
 		arch_cpa_flush(cpa, &flush);
 
-	if (!ret && (cpa->flags & CPA_REQ_COLLAPSE))
+	/* The collapse frees page tables that the walks use */
+	if (!ret && (cpa->flags & CPA_REQ_COLLAPSE)) {
+		guard(mutex)(&cpa_lock);
 		arch_cpa_collapse(cpa);
+	}
 
 	return ret;
 }

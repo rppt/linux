@@ -63,11 +63,8 @@ void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot)
 
 void arch_cpa_flush(struct cpa_data *cpa, const struct cpa_flush_info *flush)
 {
-	/*
-	 * A split changes a non-leaf entry, and the linear map alias of a
-	 * range is scattered.
-	 */
-	if (flush->split || flush->alias) {
+	/* The linear map alias of a range is scattered */
+	if (flush->alias) {
 		flush_tlb_all();
 		return;
 	}
@@ -136,6 +133,12 @@ int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table)
 	set_pte(kpte, pfn_pte(virt_to_pfn(table), PAGE_TABLE));
 
 	return 0;
+}
+
+/* A split makes a leaf a non-leaf entry, which only a global fence orders */
+void arch_cpa_flush_split(void)
+{
+	flush_tlb_all();
 }
 #endif	/* CONFIG_64BIT */
 

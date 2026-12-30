@@ -1363,7 +1363,6 @@ void arch_report_meminfo(struct seq_file *m)
 }
 #endif
 
-/* arch_cpa_flush_split() flushed the splits */
 void arch_cpa_flush(struct cpa_data *cpa, const struct cpa_flush_info *flush)
 {
 	/*
@@ -1371,9 +1370,6 @@ void arch_cpa_flush(struct cpa_data *cpa, const struct cpa_flush_info *flush)
 	 * attributes:
 	 */
 	int cache = !!pgprot2cachemode(cpa->mask_set);
-
-	if (!cpa_leaves_changed(flush))
-		return;
 
 	cpa_flush(cpa, flush->alias, cache);
 }

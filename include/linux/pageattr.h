@@ -112,6 +112,8 @@ const struct cpa_arch_info *arch_cpa_setup(void);
 /* The hooks run with cpa_lock held */
 void arch_cpa_decode_leaf(struct cpa_leaf *leaf);
 void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot);
+
+/* Runs without cpa_lock, so that concurrent requests flush in parallel */
 void arch_cpa_flush(struct cpa_data *cpa, const struct cpa_flush_info *flush);
 
 #ifndef arch_cpa_flush_alias
