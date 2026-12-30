@@ -14,6 +14,7 @@
  *    Copyright (C) 1991, 1992, 1993, 1994  Linus Torvalds
  */
 #include <linux/mm.h>
+#include <linux/pageattr.h>
 #include <asm/mmu.h>
 
 #ifdef CONFIG_PPC_MMU_NOHASH
@@ -165,6 +166,10 @@ int mmu_mark_rodata_ro(void);
 #else
 static inline int mmu_mark_initmem_nx(void) { return 0; }
 static inline int mmu_mark_rodata_ro(void) { return 0; }
+#endif
+
+#ifdef CONFIG_PPC32
+int change_kernel_attr(unsigned long addr, int numpages, enum cpa_op op);
 #endif
 
 #ifdef CONFIG_PPC_8xx

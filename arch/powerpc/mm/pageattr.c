@@ -7,6 +7,7 @@
  */
 
 #include <linux/mm.h>
+#include <linux/pageattr.h>
 #include <linux/vmalloc.h>
 #include <linux/set_memory.h>
 
@@ -16,42 +17,19 @@
 
 #include <mm/mmu_decl.h>
 
-static pte_basic_t pte_update_delta(pte_t *ptep, unsigned long addr,
-				    unsigned long old, unsigned long new)
-{
-	return pte_update(&init_mm, addr, ptep, old & ~new, new & ~old, 0);
-}
-
 /*
  * Updates the attributes of a page atomically.
  *
  * This sequence is safe against concurrent updates, and also allows updating the
  * attributes of a page currently being executed or accessed.
  */
-static int change_page_attr(pte_t *ptep, unsigned long addr, void *data)
+static int change_page_present(pte_t *ptep, unsigned long addr, void *data)
 {
 	long action = (long)data;
 
 	addr &= PAGE_MASK;
 	/* modify the PTE bits as desired */
 	switch (action) {
-	case SET_MEMORY_RO:
-		/* Don't clear DIRTY bit */
-		pte_update_delta(ptep, addr, _PAGE_KERNEL_RW & ~_PAGE_DIRTY, _PAGE_KERNEL_RO);
-		break;
-	case SET_MEMORY_ROX:
-		/* Don't clear DIRTY bit */
-		pte_update_delta(ptep, addr, _PAGE_KERNEL_RW & ~_PAGE_DIRTY, _PAGE_KERNEL_ROX);
-		break;
-	case SET_MEMORY_RW:
-		pte_update_delta(ptep, addr, _PAGE_KERNEL_RO, _PAGE_KERNEL_RW);
-		break;
-	case SET_MEMORY_NX:
-		pte_update_delta(ptep, addr, _PAGE_KERNEL_ROX, _PAGE_KERNEL_RO);
-		break;
-	case SET_MEMORY_X:
-		pte_update_delta(ptep, addr, _PAGE_KERNEL_RO, _PAGE_KERNEL_ROX);
-		break;
 	case SET_MEMORY_NP:
 		pte_update(&init_mm, addr, ptep, _PAGE_PRESENT, 0, 0);
 		break;
@@ -72,14 +50,8 @@ static int change_page_attr(pte_t *ptep, unsigned long addr, void *data)
 	return 0;
 }
 
-int change_memory_attr(unsigned long addr, int numpages, long action)
+static int check_range(unsigned long addr)
 {
-	unsigned long start = ALIGN_DOWN(addr, PAGE_SIZE);
-	unsigned long size = numpages * PAGE_SIZE;
-
-	if (!numpages)
-		return 0;
-
 	if (WARN_ON_ONCE(is_vmalloc_or_module_addr((void *)addr) &&
 			 is_vm_area_hugepages((void *)addr)))
 		return -EINVAL;
@@ -99,8 +71,109 @@ int change_memory_attr(unsigned long addr, int numpages, long action)
 	}
 #endif
 
+	return 0;
+}
+
+int change_memory_attr(unsigned long addr, int numpages, long action)
+{
+	unsigned long start = ALIGN_DOWN(addr, PAGE_SIZE);
+	unsigned long size = numpages * PAGE_SIZE;
+	int ret;
+
+	if (!numpages)
+		return 0;
+
+	ret = check_range(addr);
+	if (ret)
+		return ret;
+
 	return apply_to_existing_page_range(&init_mm, start, size,
-					    change_page_attr, (void *)action);
+					    change_page_present, (void *)action);
+}
+
+/* A request that turns the bits of @from into those of @to */
+#define PROT_CHANGE(from, to) {				\
+	.mask_set = __pgprot((to) & ~(from)),		\
+	.mask_clr = __pgprot((from) & ~(to)),		\
+}
+
+/* RO and ROX keep the dirty bit */
+static const struct cpa_arch_info cpa_info = {
+	.ops = {
+		[CPA_OP_RO]	= PROT_CHANGE(_PAGE_KERNEL_RW & ~_PAGE_DIRTY,
+					      _PAGE_KERNEL_RO),
+		[CPA_OP_RW]	= PROT_CHANGE(_PAGE_KERNEL_RO, _PAGE_KERNEL_RW),
+		[CPA_OP_X]	= PROT_CHANGE(_PAGE_KERNEL_RO, _PAGE_KERNEL_ROX),
+		[CPA_OP_NX]	= PROT_CHANGE(_PAGE_KERNEL_ROX, _PAGE_KERNEL_RO),
+		[CPA_OP_ROX]	= PROT_CHANGE(_PAGE_KERNEL_RW & ~_PAGE_DIRTY,
+					      _PAGE_KERNEL_ROX),
+	},
+};
+
+const struct cpa_arch_info * __init arch_cpa_setup(void)
+{
+	return &cpa_info;
+}
+
+int arch_cpa_check_range(struct cpa_data *cpa)
+{
+	return check_range(cpa->addr);
+}
+
+#ifdef CONFIG_PPC32
+/* Parts of the linear map have no page tables (BATs, pinned TLB entries) */
+int change_kernel_attr(unsigned long addr, int numpages, enum cpa_op op)
+{
+	struct cpa_data cpa = cpa_info.ops[op];
+
+	cpa.addr = addr;
+	cpa.numpages = numpages;
+	cpa.flags |= CPA_REQ_SKIP_HOLES;
+
+	return change_page_attr(&cpa);
+}
+#endif
+
+/* Large leaves have the layout of PTEs */
+void arch_cpa_decode_leaf(struct cpa_leaf *leaf)
+{
+	pte_t pte;
+
+	if (leaf->level == PGTABLE_LEVEL_PTE)
+		pte = ptep_get((pte_t *)leaf->kpte);
+	else if (leaf->level == PGTABLE_LEVEL_PMD)
+		pte = __pte(pmd_val(pmdp_get((pmd_t *)leaf->kpte)));
+	else
+		pte = __pte(pud_val(pudp_get((pud_t *)leaf->kpte)));
+
+	leaf->pfn = pte_pfn(pte);
+	leaf->prot = pte_pgprot(pte);
+}
+
+/* A large leaf can be neither split nor changed */
+pgprot_t arch_cpa_adjust_prot(const struct cpa_leaf *leaf, pgprot_t prot)
+{
+	if (leaf->level != PGTABLE_LEVEL_PTE)
+		return leaf->prot;
+
+	return prot;
+}
+
+void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot)
+{
+	unsigned long old = pgprot_val(leaf->prot);
+	unsigned long new = pgprot_val(prot);
+
+	pte_update(&init_mm, leaf->addr, leaf->kpte, old & ~new, new & ~old, 0);
+
+	/* See ptesync comment in radix__set_pte_at() */
+	if (radix_enabled())
+		asm volatile("ptesync" : : : "memory");
+}
+
+void arch_cpa_flush(struct cpa_data *cpa, const struct cpa_flush_info *flush)
+{
+	flush_tlb_kernel_range(flush->range.start, flush->range.end);
 }
 
 #if defined(CONFIG_DEBUG_PAGEALLOC) || defined(CONFIG_KFENCE)

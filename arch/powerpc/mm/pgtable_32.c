@@ -134,10 +134,12 @@ static int __mark_initmem_nx(void)
 	err = mmu_mark_initmem_nx();
 
 	if (!v_block_mapped((unsigned long)_sinittext)) {
-		err = set_memory_nx((unsigned long)_sinittext, numpages);
+		err = change_kernel_attr((unsigned long)_sinittext, numpages,
+					 CPA_OP_NX);
 		if (err)
 			return err;
-		err = set_memory_rw((unsigned long)_sinittext, numpages);
+		err = change_kernel_attr((unsigned long)_sinittext, numpages,
+					 CPA_OP_RW);
 	}
 	return err;
 }
@@ -169,7 +171,7 @@ static int __mark_rodata_ro(void)
 	numpages = PFN_UP((unsigned long)__end_rodata) -
 		   PFN_DOWN((unsigned long)_stext);
 
-	return set_memory_ro((unsigned long)_stext, numpages);
+	return change_kernel_attr((unsigned long)_stext, numpages, CPA_OP_RO);
 }
 
 void mark_rodata_ro(void)
