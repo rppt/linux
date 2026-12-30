@@ -192,29 +192,27 @@ found:
 
 void *cpa_alloc_pgtable(const struct cpa_leaf *leaf)
 {
-	struct ptdesc *ptdesc;
-	bool ok;
+	void *table;
 
 	KUNIT_STATIC_STUB_REDIRECT(cpa_alloc_pgtable, leaf);
 
-	ptdesc = pagetable_alloc(GFP_PGTABLE_KERNEL, 0);
-	if (!ptdesc)
+	if (leaf->level == PGTABLE_LEVEL_PMD)
+		table = pte_alloc_one_kernel(&init_mm);
+	else
+		table = pmd_alloc_one(&init_mm, leaf->addr);
+
+	if (!table)
 		return ERR_PTR(-ENOMEM);
 
+	return table;
+}
+
+static void free_pgtable(const struct cpa_leaf *leaf, void *table)
+{
 	if (leaf->level == PGTABLE_LEVEL_PMD)
-		ok = pagetable_pte_ctor(&init_mm, ptdesc);
+		pte_free_kernel(&init_mm, table);
 	else
-		ok = pagetable_pmd_ctor(&init_mm, ptdesc);
-
-	if (!ok)
-		goto free_ptdesc;
-
-	ptdesc_set_kernel(ptdesc);
-	return ptdesc_address(ptdesc);
-
-free_ptdesc:
-	pagetable_free(ptdesc);
-	return ERR_PTR(-ENOMEM);
+		pmd_free(&init_mm, table);
 }
 
 static unsigned long range_end(struct cpa_data *cpa)
@@ -333,7 +331,7 @@ static int split_leaf(struct cpa_leaf *leaf, struct cpa_flush_info *flush)
 
 free_table:
 	if (table)
-		pagetable_free(virt_to_ptdesc(table));
+		free_pgtable(leaf, table);
 	return ret;
 }
 
