@@ -190,13 +190,12 @@ found:
 	return true;
 }
 
-#ifndef arch_cpa_alloc_pgtable
-void *arch_cpa_alloc_pgtable(struct cpa_data *cpa, struct cpa_leaf *leaf)
+void *cpa_alloc_pgtable(const struct cpa_leaf *leaf)
 {
 	struct ptdesc *ptdesc;
 	bool ok;
 
-	KUNIT_STATIC_STUB_REDIRECT(arch_cpa_alloc_pgtable, cpa, leaf);
+	KUNIT_STATIC_STUB_REDIRECT(cpa_alloc_pgtable, leaf);
 
 	ptdesc = pagetable_alloc(GFP_PGTABLE_KERNEL, 0);
 	if (!ptdesc)
@@ -218,12 +217,6 @@ free_ptdesc:
 	return ERR_PTR(-ENOMEM);
 }
 
-void arch_cpa_free_pgtable(struct cpa_leaf *leaf, void *table)
-{
-	pagetable_free(virt_to_ptdesc(table));
-}
-#endif
-
 static unsigned long range_end(struct cpa_data *cpa)
 {
 	return cpa->addr + cpa->numpages * PAGE_SIZE;
@@ -234,6 +227,16 @@ static bool partial_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 	unsigned long end = leaf->addr + leaf->size;
 
 	return leaf->addr < cpa->addr || end > range_end(cpa);
+}
+
+static pgprot_t cpa_req_prot(struct cpa_data *cpa, struct cpa_leaf *leaf)
+{
+	pgprot_t prot = leaf->prot;
+
+	pgprot_val(prot) &= ~pgprot_val(cpa->mask_clr);
+	pgprot_val(prot) |= pgprot_val(cpa->mask_set);
+
+	return prot;
 }
 
 static bool should_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
@@ -249,7 +252,7 @@ static bool should_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 	if (partial_leaf(cpa, leaf))
 		return true;
 
-	return pgprot_val(arch_cpa_new_prot(cpa, leaf)) != pgprot_val(prot);
+	return pgprot_val(arch_cpa_adjust_prot(leaf, prot)) != pgprot_val(prot);
 }
 
 static unsigned long direct_map_addr(unsigned long pfn)
@@ -305,150 +308,64 @@ static void direct_map_count_split(struct cpa_leaf *leaf, void *table)
 		count_vm_event(DIRECT_MAP_LEVEL3_SPLIT);
 }
 
-static int split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
+static int split_leaf(struct cpa_leaf *leaf, struct cpa_flush_info *flush)
 {
 	void *table = NULL;
 	int ret;
 
-	if (!arch_cpa_can_split_leaf(cpa, leaf))
+	if (!arch_cpa_can_split_leaf(leaf))
 		return -EINVAL;
 
 	if (!leaf_is_group(leaf)) {
-		table = arch_cpa_alloc_pgtable(cpa, leaf);
+		table = cpa_alloc_pgtable(leaf);
 		if (IS_ERR(table))
 			return PTR_ERR(table);
 	}
 
-	ret = arch_cpa_split_leaf(cpa, leaf, table);
+	ret = arch_cpa_split_leaf(leaf, table);
 	if (ret)
 		goto free_table;
 
-	cpa->state |= CPA_ST_SPLIT;
+	flush->split = true;
 	direct_map_count_split(leaf, table);
 	leaf_stat_inc(leaf, LEAF_SPLIT);
 	return 0;
 
 free_table:
 	if (table)
-		arch_cpa_free_pgtable(leaf, table);
+		pagetable_free(virt_to_ptdesc(table));
 	return ret;
 }
 
-static void update_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
+static bool update_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 {
-	pgprot_t prot = arch_cpa_new_prot(cpa, leaf);
+	pgprot_t prot = cpa_req_prot(cpa, leaf);
 
+	prot = arch_cpa_adjust_prot(leaf, prot);
 	if (pgprot_val(prot) == pgprot_val(leaf->prot)) {
 		leaf_stat_inc(leaf, LEAF_UNCHANGED);
-		return;
+		return false;
 	}
 
 	VM_WARN_ON_ONCE(partial_leaf(cpa, leaf));
 	arch_cpa_modify_leaf(leaf, prot);
-	cpa->state |= CPA_ST_CHANGED;
 	leaf_stat_inc(leaf, LEAF_CHANGED);
+	return true;
 }
 
-static int process_alias(struct cpa_data *cpa, struct cpa_leaf *leaf,
-			 unsigned long addr)
+static void span_add(struct cpa_span *span, unsigned long start,
+		     unsigned long end)
 {
-	unsigned long pfn = leaf->pfn + ((addr - leaf->addr) >> PAGE_SHIFT);
-	unsigned long end = min(leaf->addr + leaf->size, range_end(cpa));
-	unsigned long numpages = (end - addr) >> PAGE_SHIFT;
-
-	if (cpa->state & CPA_ST_ALIAS)
-		return 0;
-	if (cpa->flags & CPA_REQ_NO_CHECK_ALIAS)
-		return 0;
-
-	return arch_cpa_process_alias(cpa, addr, pfn, numpages);
-}
-
-/* A request fails on holes, its aliases needn't map all of its pages */
-static bool skip_holes(struct cpa_data *cpa)
-{
-	if (cpa->state & CPA_ST_ALIAS)
-		return true;
-
-	return cpa->flags & CPA_REQ_SKIP_HOLES;
-}
-
-static int split_range(struct cpa_data *cpa)
-{
-	unsigned long end = range_end(cpa);
-	unsigned long addr = cpa->addr;
-	struct cpa_leaf leaf;
-	int ret;
-
-	while (addr < end) {
-		if (!lookup_leaf(addr, &leaf)) {
-			if (!skip_holes(cpa))
-				return -EFAULT;
-			addr = leaf.addr + leaf.size;
-			continue;
-		}
-
-		if (should_split_leaf(cpa, &leaf)) {
-			ret = split_leaf(cpa, &leaf);
-			if (ret)
-				return ret;
-			continue;
-		}
-
-		ret = process_alias(cpa, &leaf, addr);
-		if (ret)
-			return ret;
-
-		addr = leaf.addr + leaf.size;
+	if (start == end)
+		return;
+	if (cpa_span_empty(span)) {
+		span->start = start;
+		span->end = end;
+		return;
 	}
 
-	return 0;
-}
-
-static void update_range(struct cpa_data *cpa)
-{
-	unsigned long end = range_end(cpa);
-	unsigned long addr = cpa->addr;
-	struct cpa_leaf leaf;
-	int ret;
-
-	cpa->state |= CPA_ST_UPDATE_WALK;
-
-	while (addr < end) {
-		if (!lookup_leaf(addr, &leaf)) {
-			VM_WARN_ON_ONCE(!skip_holes(cpa));
-			addr = leaf.addr + leaf.size;
-			continue;
-		}
-
-		update_leaf(cpa, &leaf);
-
-		ret = process_alias(cpa, &leaf, addr);
-		VM_WARN_ON_ONCE(ret);
-
-		addr = leaf.addr + leaf.size;
-	}
-
-	cpa->state &= ~CPA_ST_UPDATE_WALK;
-}
-
-int cpa_change_alias(struct cpa_data *cpa, struct cpa_data *alias)
-{
-	int ret = 0;
-
-	lockdep_assert_held(&cpa_lock);
-
-	alias->state = CPA_ST_ALIAS;
-	if (cpa->state & CPA_ST_UPDATE_WALK)
-		update_range(alias);
-	else
-		ret = split_range(alias);
-
-	cpa->state |= alias->state & CPA_ST_SPLIT;
-	if (alias->state & CPA_ST_CHANGED)
-		cpa->state |= CPA_ST_ALIAS_CHANGED;
-
-	return ret;
+	span->start = min(span->start, start);
+	span->end = max(span->end, end);
 }
 
 static bool request_is_noop(struct cpa_data *cpa)
@@ -459,45 +376,199 @@ static bool request_is_noop(struct cpa_data *cpa)
 	return !(pgprot_val(cpa->mask_set) | pgprot_val(cpa->mask_clr));
 }
 
-static int __change_page_attr(struct cpa_data *cpa)
+static const struct cpa_arch_info *cpa_info __ro_after_init;
+
+/* Where @alias maps the @nr pages from @pfn, clipped to what it maps */
+static unsigned long alias_start(const struct cpa_alias *alias,
+				 unsigned long addr, unsigned long pfn,
+				 unsigned long *nr)
+{
+	unsigned long size = alias->nr_pages << PAGE_SHIFT;
+	unsigned long first, last;
+
+	/* The range is in the alias itself */
+	if (addr - alias->addr < size)
+		return 0;
+
+	first = max(pfn, alias->pfn);
+	last = min(pfn + *nr, alias->pfn + alias->nr_pages);
+	if (first >= last)
+		return 0;
+
+	*nr = last - first;
+	return alias->addr + ((first - alias->pfn) << PAGE_SHIFT);
+}
+
+static bool make_alias_request(struct cpa_data *cpa, struct cpa_leaf *leaf,
+			       unsigned long addr,
+			       const struct cpa_alias *alias,
+			       struct cpa_data *req)
+{
+	unsigned long pfn = leaf->pfn + ((addr - leaf->addr) >> PAGE_SHIFT);
+	unsigned long end = min(leaf->addr + leaf->size, range_end(cpa));
+	unsigned long nr = (end - addr) >> PAGE_SHIFT;
+	pgprot_t bits = cpa_info->alias_bits;
+	unsigned long start;
+
+	if (cpa->flags & CPA_REQ_NO_CHECK_ALIAS)
+		return false;
+
+	start = alias_start(alias, addr, pfn, &nr);
+	if (!start)
+		return false;
+
+	*req = *cpa;
+	req->addr = start;
+	req->numpages = nr;
+	pgprot_val(req->mask_set) &= pgprot_val(bits);
+	pgprot_val(req->mask_clr) &= pgprot_val(bits);
+	/* Aliases may have holes and never follow other aliases */
+	req->flags |= CPA_REQ_NO_CHECK_ALIAS | CPA_REQ_SKIP_HOLES;
+
+	return !request_is_noop(req);
+}
+
+static int split_range(struct cpa_data *cpa, struct cpa_flush_info *flush)
+{
+	unsigned long end = range_end(cpa);
+	const struct cpa_alias *alias;
+	unsigned long addr = cpa->addr;
+	struct cpa_leaf leaf;
+	struct cpa_data req;
+	unsigned int i;
+	int ret;
+
+	while (addr < end) {
+		if (!lookup_leaf(addr, &leaf)) {
+			if (!(cpa->flags & CPA_REQ_SKIP_HOLES))
+				return -EFAULT;
+			addr = leaf.addr + leaf.size;
+			continue;
+		}
+
+		if (should_split_leaf(cpa, &leaf)) {
+			ret = split_leaf(&leaf, flush);
+			if (ret)
+				return ret;
+			continue;
+		}
+
+		for (i = 0; i < cpa_info->nr_aliases; i++) {
+			alias = &cpa_info->aliases[i];
+			if (!make_alias_request(cpa, &leaf, addr, alias, &req))
+				continue;
+
+			ret = split_range(&req, flush);
+			if (ret)
+				return ret;
+		}
+
+		addr = leaf.addr + leaf.size;
+	}
+
+	return 0;
+}
+
+static void update_range(struct cpa_data *cpa, struct cpa_flush_info *flush);
+
+static void update_alias(struct cpa_data *req, struct cpa_flush_info *flush)
+{
+	struct cpa_flush_info changed = { };
+
+	update_range(req, &changed);
+	if (cpa_span_empty(&changed.range))
+		return;
+
+	flush->alias = true;
+	arch_cpa_flush_alias(&changed.range);
+}
+
+static void update_range(struct cpa_data *cpa, struct cpa_flush_info *flush)
+{
+	unsigned long end = range_end(cpa);
+	const struct cpa_alias *alias;
+	unsigned long addr = cpa->addr;
+	struct cpa_leaf leaf;
+	struct cpa_data req;
+	unsigned int i;
+
+	while (addr < end) {
+		if (!lookup_leaf(addr, &leaf)) {
+			VM_WARN_ON_ONCE(!(cpa->flags & CPA_REQ_SKIP_HOLES));
+			addr = leaf.addr + leaf.size;
+			continue;
+		}
+
+		if (update_leaf(cpa, &leaf))
+			span_add(&flush->range, leaf.addr, leaf.addr + leaf.size);
+
+		for (i = 0; i < cpa_info->nr_aliases; i++) {
+			alias = &cpa_info->aliases[i];
+			if (make_alias_request(cpa, &leaf, addr, alias, &req))
+				update_alias(&req, flush);
+		}
+
+		addr = leaf.addr + leaf.size;
+	}
+}
+
+static bool flush_info_empty(struct cpa_flush_info *flush)
+{
+	if (flush->split)
+		return false;
+
+	return !cpa_leaves_changed(flush);
+}
+
+static int __change_page_attr(struct cpa_data *cpa,
+			      struct cpa_flush_info *flush)
 {
 	int ret;
 
-	guard(mutex)(&cpa_lock);
+	lockdep_assert_held(&cpa_lock);
 
 	arch_cpa_begin();
-	ret = split_range(cpa);
-	if (cpa->state & CPA_ST_SPLIT)
-		arch_cpa_flush_split(cpa);
+	ret = split_range(cpa, flush);
+	if (flush->split)
+		arch_cpa_flush_split();
 	if (!ret)
-		update_range(cpa);
+		update_range(cpa, flush);
 	arch_cpa_end();
-
-	if (cpa->state & (CPA_ST_CHANGED | CPA_ST_ALIAS_CHANGED | CPA_ST_SPLIT))
-		arch_cpa_flush(cpa);
-
-	if (!ret && (cpa->flags & CPA_REQ_COLLAPSE))
-		arch_cpa_collapse(cpa);
 
 	return ret;
 }
 
-int change_page_attr_noflush(struct cpa_data *cpa)
+int change_page_attr_noflush(struct cpa_data *cpa,
+			     struct cpa_flush_info *changed)
 {
-	arch_cpa_adjust_masks(cpa);
+	struct cpa_flush_info split = { .split = true };
+	struct cpa_flush_info flush = { };
+	int ret;
+
 	if (request_is_noop(cpa))
 		return 0;
 
-	cpa->state |= CPA_ST_NOFLUSH;
-	return __change_page_attr(cpa);
+	guard(mutex)(&cpa_lock);
+	ret = __change_page_attr(cpa, &flush);
+	if (changed) {
+		span_add(&changed->range, flush.range.start, flush.range.end);
+		changed->alias |= flush.alias;
+	}
+
+	if (flush.split)
+		arch_cpa_flush(cpa, &split);
+
+	return ret;
 }
 
 int change_page_attr(struct cpa_data *cpa)
 {
+	struct cpa_flush_info flush = { };
+	int ret;
+
 	if (WARN_ON_ONCE(cpa->addr & ~PAGE_MASK))
 		cpa->addr &= PAGE_MASK;
 
-	arch_cpa_adjust_masks(cpa);
 	if (request_is_noop(cpa))
 		return 0;
 
@@ -508,12 +579,25 @@ int change_page_attr(struct cpa_data *cpa)
 	kmap_flush_unused();
 	vm_unmap_aliases();
 
-	return __change_page_attr(cpa);
+	guard(mutex)(&cpa_lock);
+	ret = __change_page_attr(cpa, &flush);
+	if (!flush_info_empty(&flush))
+		arch_cpa_flush(cpa, &flush);
+
+	if (!ret && (cpa->flags & CPA_REQ_COLLAPSE))
+		arch_cpa_collapse(cpa);
+
+	return ret;
+}
+
+void __init cpa_init(void)
+{
+	cpa_info = arch_cpa_setup();
 }
 
 static int set_memory_op(unsigned long addr, int numpages, enum cpa_op op)
 {
-	struct cpa_data cpa = arch_cpa_ops[op];
+	struct cpa_data cpa = cpa_info->ops[op];
 
 	cpa.addr = addr;
 	cpa.numpages = numpages;
@@ -550,7 +634,7 @@ int set_memory_rox(unsigned long addr, int numpages)
 static int set_direct_map_op(struct page *page, unsigned int nr,
 			     enum cpa_op op)
 {
-	struct cpa_data cpa = arch_cpa_ops[op];
+	struct cpa_data cpa = cpa_info->ops[op];
 
 	if (!can_set_direct_map())
 		return 0;
@@ -559,7 +643,7 @@ static int set_direct_map_op(struct page *page, unsigned int nr,
 	cpa.numpages = nr;
 	cpa.flags |= CPA_REQ_NO_CHECK_ALIAS;
 
-	return change_page_attr_noflush(&cpa);
+	return change_page_attr_noflush(&cpa, NULL);
 }
 
 int set_direct_map_invalid_noflush(struct page *page, unsigned int nr)

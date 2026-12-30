@@ -746,7 +746,7 @@ static inline bool force_pte_mapping(void)
 
 static bool linear_map_requires_bbml3;
 
-bool arch_cpa_can_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
+bool arch_cpa_can_split_leaf(const struct cpa_leaf *leaf)
 {
 	/*
 	 * Replacing a live leaf without break-before-make needs BBML3 on all
@@ -759,8 +759,7 @@ bool arch_cpa_can_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 }
 
 /* A block splits into contiguous groups, which keep the TLB footprint low */
-int arch_cpa_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf,
-			void *table)
+int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table)
 {
 	pmd_t *pmdp = (pmd_t *)leaf->kpte;
 	pud_t *pudp = (pud_t *)leaf->kpte;
@@ -1100,7 +1099,7 @@ bool arch_kfence_init_pool(void)
 	 * required here; the pgtable mappings have been split to pte but larger
 	 * entries may safely linger in the TLB.
 	 */
-	return !change_page_attr_noflush(&cpa);
+	return !change_page_attr_noflush(&cpa, NULL);
 }
 #else /* CONFIG_KFENCE */
 

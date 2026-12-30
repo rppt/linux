@@ -48,33 +48,67 @@ void arch_report_meminfo(struct seq_file *m)
 }
 #endif
 
-const struct cpa_data arch_cpa_ops[CPA_OP_NR] = {
-	[CPA_OP_RO]	= { .mask_set = __pgprot(PTE_RDONLY),
-			    .mask_clr = __pgprot(PTE_WRITE) },
-	[CPA_OP_RW]	= { .mask_set = __pgprot(PTE_WRITE),
-			    .mask_clr = __pgprot(PTE_RDONLY) },
-	[CPA_OP_X]	= { .mask_set = __pgprot(PTE_GP),
-			    .mask_clr = __pgprot(PTE_PXN) },
-	[CPA_OP_NX]	= { .mask_set = __pgprot(PTE_PXN),
-			    .mask_clr = __pgprot(PTE_GP) },
-	[CPA_OP_ROX]	= { .mask_set = __pgprot(PTE_RDONLY | PTE_GP),
-			    .mask_clr = __pgprot(PTE_WRITE | PTE_PXN) },
-	[CPA_OP_INVALID] = {
-		.mask_set = __pgprot(PTE_PRESENT_INVALID),
-		.mask_clr = __pgprot(PTE_VALID) },
-	[CPA_OP_DEFAULT] = {
-		.mask_set = __pgprot(PTE_VALID | PTE_WRITE),
-		.mask_clr = __pgprot(PTE_PRESENT_INVALID | PTE_RDONLY) },
+static struct cpa_alias linear_map __ro_after_init;
+
+/*
+ * With rodata=full the linear map alias of memory mapped elsewhere follows
+ * its write permission.
+ */
+static struct cpa_arch_info cpa_info __ro_after_init = {
+	.ops = {
+		[CPA_OP_RO]	= { .mask_set = __pgprot(PTE_RDONLY),
+				    .mask_clr = __pgprot(PTE_WRITE) },
+		[CPA_OP_RW]	= { .mask_set = __pgprot(PTE_WRITE),
+				    .mask_clr = __pgprot(PTE_RDONLY) },
+		[CPA_OP_X]	= { .mask_set = __pgprot(PTE_GP),
+				    .mask_clr = __pgprot(PTE_PXN) },
+		[CPA_OP_NX]	= { .mask_set = __pgprot(PTE_PXN),
+				    .mask_clr = __pgprot(PTE_GP) },
+		[CPA_OP_ROX]	= {
+			.mask_set = __pgprot(PTE_RDONLY | PTE_GP),
+			.mask_clr = __pgprot(PTE_WRITE | PTE_PXN) },
+		[CPA_OP_INVALID] = {
+			.mask_set = __pgprot(PTE_PRESENT_INVALID),
+			.mask_clr = __pgprot(PTE_VALID) },
+		[CPA_OP_DEFAULT] = {
+			.mask_set = __pgprot(PTE_VALID | PTE_WRITE),
+			.mask_clr = __pgprot(PTE_PRESENT_INVALID |
+					     PTE_RDONLY) },
+	},
+	.aliases = &linear_map,
+	.alias_bits = __pgprot(PTE_RDONLY | PTE_WRITE),
 };
 
 /* Executable kernel code is guarded only with BTI */
-void arch_cpa_adjust_masks(struct cpa_data *cpa)
+static void __init drop_gp_without_bti(struct cpa_data *ops)
 {
+	int i;
+
 	if (system_supports_bti_kernel())
 		return;
 
-	pgprot_val(cpa->mask_set) &= ~PTE_GP;
-	pgprot_val(cpa->mask_clr) &= ~PTE_GP;
+	for (i = 0; i < CPA_OP_NR; i++) {
+		pgprot_val(ops[i].mask_set) &= ~PTE_GP;
+		pgprot_val(ops[i].mask_clr) &= ~PTE_GP;
+	}
+}
+
+const struct cpa_arch_info * __init arch_cpa_setup(void)
+{
+	s64 start;
+
+	drop_gp_without_bti(cpa_info.ops);
+	if (!rodata_full)
+		return &cpa_info;
+
+	/* A randomized linear map may start below physical address 0 */
+	start = max_t(s64, memstart_addr, 0);
+	linear_map.addr = (unsigned long)__va(start);
+	linear_map.pfn = PHYS_PFN(start);
+	linear_map.nr_pages = (PAGE_END - linear_map.addr) >> PAGE_SHIFT;
+	cpa_info.nr_aliases = 1;
+
+	return &cpa_info;
 }
 
 /* The bit that tells a page from a block */
@@ -165,51 +199,22 @@ void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot)
 			       leaf->pfn + i * (size >> PAGE_SHIFT), prot);
 }
 
-/* arch_cpa_process_alias() flushed the aliases that it changed */
-void arch_cpa_flush(struct cpa_data *cpa)
+/* arch_cpa_flush_alias() flushed the aliases */
+void arch_cpa_flush(struct cpa_data *cpa, const struct cpa_flush_info *flush)
 {
-	unsigned long end = cpa->addr + cpa->numpages * PAGE_SIZE;
-
-	if (cpa->state & CPA_ST_NOFLUSH)
-		return;
-	if (!(cpa->state & CPA_ST_CHANGED))
+	if (cpa_span_empty(&flush->range))
 		return;
 
-	flush_tlb_kernel_range(cpa->addr, end);
+	flush_tlb_kernel_range(flush->range.start, flush->range.end);
 }
 
 /*
- * With rodata=full the linear map alias of memory mapped elsewhere follows
- * its write permission. A TLBI by VA is cheap, so the alias is flushed as
- * soon as it changed rather than with the entire TLB.
+ * A TLBI by VA is cheap, so an alias is flushed as soon as it changed rather
+ * than with the entire TLB.
  */
-int arch_cpa_process_alias(struct cpa_data *cpa, unsigned long addr,
-			   unsigned long pfn, unsigned long numpages)
+void arch_cpa_flush_alias(const struct cpa_span *changed)
 {
-	pteval_t rw = PTE_RDONLY | PTE_WRITE;
-	struct cpa_data alias_cpa;
-	unsigned long start;
-	int ret;
-
-	if (!rodata_full)
-		return 0;
-	if (cpa_is_direct_map(addr) || !pfn_valid(pfn))
-		return 0;
-	if (!((pgprot_val(cpa->mask_set) | pgprot_val(cpa->mask_clr)) & rw))
-		return 0;
-
-	start = (unsigned long)page_address(pfn_to_page(pfn));
-	alias_cpa = *cpa;
-	alias_cpa.addr = start;
-	alias_cpa.numpages = numpages;
-	pgprot_val(alias_cpa.mask_set) &= rw;
-	pgprot_val(alias_cpa.mask_clr) &= rw;
-
-	ret = cpa_change_alias(cpa, &alias_cpa);
-	if (alias_cpa.state & CPA_ST_CHANGED)
-		flush_tlb_kernel_range(start, start + numpages * PAGE_SIZE);
-
-	return ret;
+	flush_tlb_kernel_range(changed->start, changed->end);
 }
 
 static int change_range(unsigned long addr, int numpages, pteval_t set,
@@ -229,7 +234,7 @@ static int change_range(unsigned long addr, int numpages, pteval_t set,
 	 * entry cannot be cached in the TLB.
 	 */
 	if (set == PTE_VALID && clr == PTE_PRESENT_INVALID)
-		return change_page_attr_noflush(&cpa);
+		return change_page_attr_noflush(&cpa, NULL);
 
 	return change_page_attr(&cpa);
 }

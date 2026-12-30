@@ -429,7 +429,7 @@ static void vmap_alias_straddle(struct kunit *test)
 static unsigned int nr_tables;
 
 /* The first table allocation succeeds, the others fail */
-static void *second_table_fails(struct cpa_data *cpa, struct cpa_leaf *leaf)
+static void *second_table_fails(const struct cpa_leaf *leaf)
 {
 	struct kunit *test = kunit_get_current_test();
 	void *table;
@@ -437,10 +437,9 @@ static void *second_table_fails(struct cpa_data *cpa, struct cpa_leaf *leaf)
 	if (nr_tables++)
 		return ERR_PTR(-ENOMEM);
 
-	kunit_deactivate_static_stub(test, arch_cpa_alloc_pgtable);
-	table = arch_cpa_alloc_pgtable(cpa, leaf);
-	kunit_activate_static_stub(test, arch_cpa_alloc_pgtable,
-				   second_table_fails);
+	kunit_deactivate_static_stub(test, cpa_alloc_pgtable);
+	table = cpa_alloc_pgtable(leaf);
+	kunit_activate_static_stub(test, cpa_alloc_pgtable, second_table_fails);
 	return table;
 }
 
@@ -460,13 +459,12 @@ static void split_failure(struct kunit *test)
 		kunit_skip(test, "an alias is already mapped with PTEs");
 
 	nr_tables = 0;
-	kunit_activate_static_stub(test, arch_cpa_alloc_pgtable,
-				   second_table_fails);
+	kunit_activate_static_stub(test, cpa_alloc_pgtable, second_table_fails);
 	kunit_warning_suppress(test) {
 		ret = set_memory_ro((unsigned long)s->addr, 2);
 		warns = KUNIT_SUPPRESSED_WARNING_COUNT();
 	}
-	kunit_deactivate_static_stub(test, arch_cpa_alloc_pgtable);
+	kunit_deactivate_static_stub(test, cpa_alloc_pgtable);
 
 	KUNIT_EXPECT_EQ(test, warns, 0);
 	KUNIT_EXPECT_EQ(test, ret, -ENOMEM);

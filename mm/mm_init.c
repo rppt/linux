@@ -2645,6 +2645,7 @@ void __init mm_core_init_early(void)
  */
 void __init mm_core_init(void)
 {
+	cpa_init();
 	arch_mm_preinit();
 	init_zero_page_pfn();
 

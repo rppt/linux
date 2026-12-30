@@ -76,12 +76,6 @@ within(unsigned long addr, unsigned long start, unsigned long end)
 
 #ifdef CONFIG_X86_64
 
-static inline int
-within_inclusive(unsigned long addr, unsigned long start, unsigned long end)
-{
-	return addr >= start && addr <= end;
-}
-
 /*
  * The kernel image is mapped into two places in the virtual address space
  * (addresses without KASLR, of course):
@@ -108,15 +102,6 @@ static inline unsigned long highmap_end_pfn(void)
 {
 	/* Do not reference physical address outside the kernel. */
 	return __pa_symbol(roundup(_brk_end, PMD_SIZE) - 1) >> PAGE_SHIFT;
-}
-
-static bool __cpa_pfn_in_highmap(unsigned long pfn)
-{
-	/*
-	 * Kernel text has an alias mapping at a high address, known
-	 * here as "highmap".
-	 */
-	return within_inclusive(pfn, highmap_start_pfn(), highmap_end_pfn());
 }
 
 #endif
@@ -329,12 +314,12 @@ static void __cpa_flush(struct cpa_flush_req *req, int cache)
 	mb();
 }
 
-static void cpa_flush(struct cpa_data *cpa, int cache)
+static void cpa_flush(struct cpa_data *cpa, bool flush_all, int cache)
 {
 	struct cpa_flush_req req = {
 		.addr = cpa->addr,
 		.numpages = cpa->numpages,
-		.flush_all = cpa->state & CPA_ST_ALIAS_CHANGED,
+		.flush_all = flush_all,
 	};
 
 	__cpa_flush(&req, cache);
@@ -585,7 +570,7 @@ static inline pgprot_t verify_rwx(pgprot_t old, pgprot_t new, unsigned long star
  * Setting a feature the CPU doesn't support, like NX, does nothing, and
  * clearing it is OK.
  */
-void arch_cpa_adjust_masks(struct cpa_data *cpa)
+static void cpa_supported_masks(struct cpa_data *cpa)
 {
 	pgprot_val(cpa->mask_set) &= __supported_pte_mask;
 	pgprot_val(cpa->mask_clr) &= __supported_pte_mask;
@@ -597,10 +582,9 @@ void arch_cpa_adjust_masks(struct cpa_data *cpa)
  * wise evaluation trying really hard to preserve the large pages, but
  * experimentation has shown, that this does not help at all.
  */
-pgprot_t arch_cpa_new_prot(struct cpa_data *cpa, struct cpa_leaf *leaf)
+pgprot_t arch_cpa_adjust_prot(const struct cpa_leaf *leaf, pgprot_t prot)
 {
 	unsigned long numpages = leaf->size >> PAGE_SHIFT;
-	pgprot_t prot = cpa_req_prot(cpa, leaf);
 
 	/* Hand in lpsize = 0 to enforce the protection mechanism */
 	if (leaf->level == PGTABLE_LEVEL_PTE)
@@ -841,14 +825,13 @@ void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot)
 		__set_pmd_pte(leaf->kpte, leaf->addr, pte);
 }
 
-bool arch_cpa_can_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
+bool arch_cpa_can_split_leaf(const struct cpa_leaf *leaf)
 {
 	return leaf->level == PGTABLE_LEVEL_PMD ||
 	       leaf->level == PGTABLE_LEVEL_PUD;
 }
 
-int arch_cpa_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf,
-			void *table)
+int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table)
 {
 	struct page *base = virt_to_page(table);
 	unsigned long pfn = leaf->pfn;
@@ -900,7 +883,7 @@ int arch_cpa_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf,
  * The core holds its cpa_lock, so no other CPU changes the attributes of
  * the split ranges meanwhile.
  */
-void arch_cpa_flush_split(struct cpa_data *cpa)
+void arch_cpa_flush_split(void)
 {
 	flush_tlb_all();
 }
@@ -1088,6 +1071,7 @@ static int change_page_attr_set_clr(unsigned long *addr, int numpages,
 		cpa.flags |= CPA_REQ_SKIP_HOLES;
 
 	cpa.addr = *addr;
+	cpa_supported_masks(&cpa);
 	return change_page_attr(&cpa);
 }
 
@@ -1133,9 +1117,10 @@ static int change_page_attr_pages(struct page **pages, int numpages,
 		.mask_clr = mask_clr,
 		.flags = CPA_REQ_SKIP_HOLES,
 	};
-	unsigned int state = 0;
+	struct cpa_flush_info changed = { };
 	int i, n, ret = 0;
 
+	cpa_supported_masks(&cpa);
 	if (!pgprot_val(cpa.mask_set) && !pgprot_val(cpa.mask_clr))
 		return 0;
 
@@ -1151,17 +1136,15 @@ static int change_page_attr_pages(struct page **pages, int numpages,
 		n = nr_contig_pages(pages + i, numpages - i);
 		cpa.addr = (unsigned long)page_address(pages[i]);
 		cpa.numpages = n;
-		cpa.state = 0;
-		ret = change_page_attr_noflush(&cpa);
-		state |= cpa.state;
+		ret = change_page_attr_noflush(&cpa, &changed);
 		if (ret)
 			break;
 	}
 
-	if (!(state & (CPA_ST_CHANGED | CPA_ST_ALIAS_CHANGED)))
+	if (!cpa_leaves_changed(&changed))
 		return ret;
 
-	req.flush_all = state & CPA_ST_ALIAS_CHANGED;
+	req.flush_all = changed.alias;
 	__cpa_flush(&req, !!pgprot2cachemode(cpa.mask_set));
 
 	return ret;
@@ -1315,19 +1298,58 @@ int clear_mce_nospec(unsigned long pfn)
 EXPORT_SYMBOL_GPL(clear_mce_nospec);
 #endif /* CONFIG_X86_64 */
 
-const struct cpa_data arch_cpa_ops[CPA_OP_NR] = {
-	[CPA_OP_RO]	= { .mask_clr = __pgprot(_PAGE_RW | _PAGE_DIRTY) },
-	[CPA_OP_RW]	= { .mask_set = __pgprot(_PAGE_RW) },
-	[CPA_OP_X]	= { .mask_clr = __pgprot(_PAGE_NX) },
-	[CPA_OP_NX]	= { .mask_set = __pgprot(_PAGE_NX) },
-	[CPA_OP_ROX]	= { .mask_clr = __pgprot(_PAGE_RW | _PAGE_DIRTY |
-					    _PAGE_NX),
-			    .flags = CPA_REQ_COLLAPSE },
-	[CPA_OP_INVALID] = {
-		.mask_clr = __pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_DIRTY) },
-	[CPA_OP_DEFAULT] = {
-		.mask_set = __pgprot(_PAGE_PRESENT | _PAGE_RW) },
+/* The direct map, and on 64-bit the high kernel mapping */
+static struct cpa_alias aliases[2] __ro_after_init;
+
+/*
+ * The direct map always has NX set, and the high kernel mapping also covers
+ * data: the aliases keep their NX bit.
+ */
+static struct cpa_arch_info cpa_info __ro_after_init = {
+	.ops = {
+		[CPA_OP_RO]	= {
+			.mask_clr = __pgprot(_PAGE_RW | _PAGE_DIRTY) },
+		[CPA_OP_RW]	= { .mask_set = __pgprot(_PAGE_RW) },
+		[CPA_OP_X]	= { .mask_clr = __pgprot(_PAGE_NX) },
+		[CPA_OP_NX]	= { .mask_set = __pgprot(_PAGE_NX) },
+		[CPA_OP_ROX]	= {
+			.mask_clr = __pgprot(_PAGE_RW | _PAGE_DIRTY | _PAGE_NX),
+			.flags = CPA_REQ_COLLAPSE },
+		[CPA_OP_INVALID] = {
+			.mask_clr = __pgprot(_PAGE_PRESENT | _PAGE_RW |
+					     _PAGE_DIRTY) },
+		[CPA_OP_DEFAULT] = {
+			.mask_set = __pgprot(_PAGE_PRESENT | _PAGE_RW) },
+	},
+	.aliases = aliases,
+	.alias_bits = __pgprot(~_PAGE_NX),
 };
+
+const struct cpa_arch_info * __init arch_cpa_setup(void)
+{
+	struct cpa_alias *direct_map = &aliases[0];
+	int i;
+
+	for (i = 0; i < CPA_OP_NR; i++)
+		cpa_supported_masks(&cpa_info.ops[i]);
+
+	/* On 32-bit, the direct map ends with the low memory */
+	direct_map->addr = PAGE_OFFSET;
+	if (IS_ENABLED(CONFIG_X86_64))
+		direct_map->nr_pages = PHYS_PFN(DIRECT_MAP_PHYSMEM_END) + 1;
+	else
+		direct_map->nr_pages = max_low_pfn;
+	cpa_info.nr_aliases = 1;
+
+#ifdef CONFIG_X86_64
+	aliases[1].addr = (unsigned long)_text;
+	aliases[1].pfn = highmap_start_pfn();
+	aliases[1].nr_pages = highmap_end_pfn() - aliases[1].pfn + 1;
+	cpa_info.nr_aliases = 2;
+#endif
+
+	return &cpa_info;
+}
 
 #ifdef CONFIG_PROC_FS
 void arch_report_meminfo(struct seq_file *m)
@@ -1341,7 +1363,8 @@ void arch_report_meminfo(struct seq_file *m)
 }
 #endif
 
-void arch_cpa_flush(struct cpa_data *cpa)
+/* arch_cpa_flush_split() flushed the splits */
+void arch_cpa_flush(struct cpa_data *cpa, const struct cpa_flush_info *flush)
 {
 	/*
 	 * No need to flush, when we did not set any of the caching
@@ -1349,58 +1372,10 @@ void arch_cpa_flush(struct cpa_data *cpa)
 	 */
 	int cache = !!pgprot2cachemode(cpa->mask_set);
 
-	if (cpa->state & CPA_ST_NOFLUSH)
-		return;
-	if (!(cpa->state & (CPA_ST_CHANGED | CPA_ST_ALIAS_CHANGED)))
+	if (!cpa_leaves_changed(flush))
 		return;
 
-	cpa_flush(cpa, cache);
-}
-
-int arch_cpa_process_alias(struct cpa_data *cpa, unsigned long addr,
-			   unsigned long pfn, unsigned long numpages)
-{
-	struct cpa_data alias_cpa;
-	int ret;
-
-	if (!pfn_range_is_mapped(pfn, pfn + 1))
-		return 0;
-
-	alias_cpa = *cpa;
-	alias_cpa.numpages = numpages;
-
-	/*
-	 * The direct map always has NX set, and the high kernel mapping also
-	 * covers data: the aliases keep their NX bit.
-	 */
-	pgprot_val(alias_cpa.mask_set) &= ~_PAGE_NX;
-	pgprot_val(alias_cpa.mask_clr) &= ~_PAGE_NX;
-
-	/*
-	 * No need to redo, when the primary call touched the direct
-	 * mapping already:
-	 */
-	if (!cpa_is_direct_map(addr)) {
-		alias_cpa.addr = (unsigned long)__va(PFN_PHYS(pfn));
-		ret = cpa_change_alias(cpa, &alias_cpa);
-		if (ret)
-			return ret;
-	}
-
-#ifdef CONFIG_X86_64
-	/*
-	 * If the primary call didn't touch the high mapping already
-	 * and the physical address is inside the kernel map, we need
-	 * to touch the high mapped kernel as well:
-	 */
-	if (!within(addr, (unsigned long)_text, roundup(_brk_end, PMD_SIZE)) &&
-	    __cpa_pfn_in_highmap(pfn)) {
-		alias_cpa.addr = PFN_PHYS(pfn) + __START_KERNEL_map - phys_base;
-		return cpa_change_alias(cpa, &alias_cpa);
-	}
-#endif
-
-	return 0;
+	cpa_flush(cpa, flush->alias, cache);
 }
 
 int set_memory_np(unsigned long addr, int numpages)
@@ -1445,6 +1420,7 @@ int set_memory_global(unsigned long addr, int numpages)
  */
 static int __set_memory_enc_pgtable(unsigned long addr, int numpages, bool enc)
 {
+	struct cpa_flush_info changed = { };
 	pgprot_t empty = __pgprot(0);
 	struct cpa_data cpa;
 	int ret;
@@ -1465,14 +1441,15 @@ static int __set_memory_enc_pgtable(unsigned long addr, int numpages, bool enc)
 
 	/* Flush the caches as needed before changing the encryption attribute. */
 	if (x86_platform.guest.enc_tlb_flush_required(enc))
-		cpa_flush(&cpa, x86_platform.guest.enc_cache_flush_required());
+		cpa_flush(&cpa, false,
+			  x86_platform.guest.enc_cache_flush_required());
 
 	/* Notify hypervisor that we are about to set/clr encryption attribute. */
 	ret = x86_platform.guest.enc_status_change_prepare(addr, numpages, enc);
 	if (ret)
 		goto vmm_fail;
 
-	ret = change_page_attr_noflush(&cpa);
+	ret = change_page_attr_noflush(&cpa, &changed);
 
 	/*
 	 * After changing the encryption attribute, we need to flush TLBs again
@@ -1481,7 +1458,7 @@ static int __set_memory_enc_pgtable(unsigned long addr, int numpages, bool enc)
 	 * flushing gets optimized in the cpa_flush() path use the same logic
 	 * as above.
 	 */
-	cpa_flush(&cpa, 0);
+	cpa_flush(&cpa, changed.alias, 0);
 
 	if (ret)
 		return ret;
