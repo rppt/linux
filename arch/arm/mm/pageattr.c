@@ -4,6 +4,7 @@
  */
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/pageattr.h>
 
 #include <asm/tlbflush.h>
 #include <asm/set_memory.h>
@@ -51,53 +52,70 @@ static int __change_memory_common(unsigned long start, unsigned long size,
 	return ret;
 }
 
-static int change_memory_common(unsigned long addr, int numpages,
-				pgprot_t set_mask, pgprot_t clear_mask)
+static const struct cpa_arch_info cpa_info = {
+	.ops = {
+		[CPA_OP_RO]	= { .mask_set = __pgprot(L_PTE_RDONLY) },
+		[CPA_OP_RW]	= { .mask_clr = __pgprot(L_PTE_RDONLY) },
+		[CPA_OP_X]	= { .mask_clr = __pgprot(L_PTE_XN) },
+		[CPA_OP_NX]	= { .mask_set = __pgprot(L_PTE_XN) },
+		[CPA_OP_ROX]	= { .mask_set = __pgprot(L_PTE_RDONLY),
+				    .mask_clr = __pgprot(L_PTE_XN) },
+	},
+};
+
+const struct cpa_arch_info * __init arch_cpa_setup(void)
 {
-	unsigned long start = addr & PAGE_MASK;
-	unsigned long end = PAGE_ALIGN(addr) + numpages * PAGE_SIZE;
-	unsigned long size = end - start;
+	return &cpa_info;
+}
 
-	WARN_ON_ONCE(start != addr);
+int arch_cpa_check_range(struct cpa_data *cpa)
+{
+	unsigned long size = cpa->numpages * PAGE_SIZE;
 
-	if (!size)
+	if (range_in_range(cpa->addr, size, MODULES_VADDR, MODULES_END))
+		return 0;
+	if (range_in_range(cpa->addr, size, VMALLOC_START, VMALLOC_END))
 		return 0;
 
-	if (!range_in_range(start, size, MODULES_VADDR, MODULES_END) &&
-	    !range_in_range(start, size, VMALLOC_START, VMALLOC_END))
-		return -EINVAL;
-
-	return __change_memory_common(start, size, set_mask, clear_mask);
+	return -EINVAL;
 }
 
-int set_memory_ro(unsigned long addr, int numpages)
+void arch_cpa_decode_leaf(struct cpa_leaf *leaf)
 {
-	return change_memory_common(addr, numpages,
-					__pgprot(L_PTE_RDONLY),
-					__pgprot(0));
+	pte_t pte;
+
+	/* Only pages change, see arch_cpa_adjust_prot() */
+	if (leaf->level != PGTABLE_LEVEL_PTE) {
+		leaf->pfn = 0;
+		leaf->prot = __pgprot(0);
+		return;
+	}
+
+	pte = ptep_get(leaf->kpte);
+	leaf->pfn = pte_pfn(pte);
+	leaf->prot = __pgprot(pte_val(pte) & ~(PHYS_MASK & PAGE_MASK));
 }
 
-int set_memory_rw(unsigned long addr, int numpages)
+/* A section can be neither split nor changed */
+pgprot_t arch_cpa_adjust_prot(const struct cpa_leaf *leaf, pgprot_t prot)
 {
-	return change_memory_common(addr, numpages,
-					__pgprot(0),
-					__pgprot(L_PTE_RDONLY));
+	if (leaf->level != PGTABLE_LEVEL_PTE)
+		return leaf->prot;
+
+	return prot;
 }
 
-int set_memory_nx(unsigned long addr, int numpages)
+void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot)
 {
-	return change_memory_common(addr, numpages,
-					__pgprot(L_PTE_XN),
-					__pgprot(0));
+	set_pte_ext(leaf->kpte, pfn_pte(leaf->pfn, prot), 0);
 }
 
-int set_memory_x(unsigned long addr, int numpages)
+void arch_cpa_flush(struct cpa_data *cpa, const struct cpa_flush_info *flush)
 {
-	return change_memory_common(addr, numpages,
-					__pgprot(0),
-					__pgprot(L_PTE_XN));
+	flush_tlb_kernel_range(flush->range.start, flush->range.end);
 }
 
+/* KFENCE runs in any context, so it can't take the core's lock */
 int set_memory_valid(unsigned long addr, int numpages, int enable)
 {
 	if (enable)
