@@ -602,6 +602,9 @@ int change_page_attr(struct cpa_data *cpa)
 
 void __init cpa_init(void)
 {
+	if (cpa_info)
+		return;
+
 	cpa_info = arch_cpa_setup();
 }
 

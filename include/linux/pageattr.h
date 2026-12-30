@@ -109,6 +109,9 @@ void cpa_report_meminfo(struct seq_file *m, unsigned long sizes);
 /* Describe the architecture, once its boot features are known */
 const struct cpa_arch_info *arch_cpa_setup(void);
 
+/* mm_core_init() calls it, an architecture with earlier requests first */
+void cpa_init(void);
+
 /* The hooks run with cpa_lock held */
 void arch_cpa_decode_leaf(struct cpa_leaf *leaf);
 void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot);
