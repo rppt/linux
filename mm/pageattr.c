@@ -260,6 +260,10 @@ static unsigned long direct_map_addr(unsigned long pfn)
 {
 	struct page *page;
 
+	/* Without highmem, this works also before the memory map is set up */
+	if (!IS_ENABLED(CONFIG_HIGHMEM))
+		return (unsigned long)__va(PFN_PHYS(pfn));
+
 	if (!pfn_valid(pfn))
 		return 0;
 
