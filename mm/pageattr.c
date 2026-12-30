@@ -190,29 +190,36 @@ found:
 	return true;
 }
 
+/* An architecture that splits before the page allocator is up has its own */
+#ifndef arch_cpa_alloc_pgtable
+static void *arch_cpa_alloc_pgtable(const struct cpa_leaf *leaf)
+{
+	if (leaf->level == PGTABLE_LEVEL_PMD)
+		return pte_alloc_one_kernel(&init_mm);
+
+	return pmd_alloc_one(&init_mm, leaf->addr);
+}
+
+static void arch_cpa_free_pgtable(const struct cpa_leaf *leaf, void *table)
+{
+	if (leaf->level == PGTABLE_LEVEL_PMD)
+		pte_free_kernel(&init_mm, table);
+	else
+		pmd_free(&init_mm, table);
+}
+#endif
+
 void *cpa_alloc_pgtable(const struct cpa_leaf *leaf)
 {
 	void *table;
 
 	KUNIT_STATIC_STUB_REDIRECT(cpa_alloc_pgtable, leaf);
 
-	if (leaf->level == PGTABLE_LEVEL_PMD)
-		table = pte_alloc_one_kernel(&init_mm);
-	else
-		table = pmd_alloc_one(&init_mm, leaf->addr);
-
+	table = arch_cpa_alloc_pgtable(leaf);
 	if (!table)
 		return ERR_PTR(-ENOMEM);
 
 	return table;
-}
-
-static void free_pgtable(const struct cpa_leaf *leaf, void *table)
-{
-	if (leaf->level == PGTABLE_LEVEL_PMD)
-		pte_free_kernel(&init_mm, table);
-	else
-		pmd_free(&init_mm, table);
 }
 
 static unsigned long range_end(struct cpa_data *cpa)
@@ -331,7 +338,7 @@ static int split_leaf(struct cpa_leaf *leaf, struct cpa_flush_info *flush)
 
 free_table:
 	if (table)
-		free_pgtable(leaf, table);
+		arch_cpa_free_pgtable(leaf, table);
 	return ret;
 }
 
