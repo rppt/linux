@@ -24,6 +24,7 @@
 #include <linux/init.h>
 #include <linux/pagemap.h>
 #include <linux/memblock.h>
+#include <linux/pageattr.h>
 #include <linux/memory.h>
 #include <linux/pfn.h>
 #include <linux/poison.h>
@@ -103,6 +104,7 @@ void __init arch_zone_limits_init(unsigned long *max_zone_pfns)
  */
 void __init paging_init(void)
 {
+	cpa_init();
 	vmem_map_init();
 	zone_dma_limit = DMA_BIT_MASK(31);
 }
