@@ -582,9 +582,11 @@ static void cpa_supported_masks(struct cpa_data *cpa)
  * wise evaluation trying really hard to preserve the large pages, but
  * experimentation has shown, that this does not help at all.
  */
-pgprot_t arch_cpa_adjust_prot(const struct cpa_leaf *leaf, pgprot_t prot)
+pgprot_t arch_cpa_new_prot(const struct cpa_data *cpa,
+			   const struct cpa_leaf *leaf)
 {
 	unsigned long numpages = leaf->size >> PAGE_SHIFT;
+	pgprot_t prot = cpa_req_prot(cpa, leaf);
 
 	/* Hand in lpsize = 0 to enforce the protection mechanism */
 	if (leaf->level == PGTABLE_LEVEL_PTE)
@@ -1298,6 +1300,26 @@ int clear_mce_nospec(unsigned long pfn)
 EXPORT_SYMBOL_GPL(clear_mce_nospec);
 #endif /* CONFIG_X86_64 */
 
+static const struct cpa_data cpa_ops[CPA_OP_NR] = {
+	[CPA_OP_RO]	= { .mask_clr = __pgprot(_PAGE_RW | _PAGE_DIRTY) },
+	[CPA_OP_RW]	= { .mask_set = __pgprot(_PAGE_RW) },
+	[CPA_OP_X]	= { .mask_clr = __pgprot(_PAGE_NX) },
+	[CPA_OP_NX]	= { .mask_set = __pgprot(_PAGE_NX) },
+	[CPA_OP_ROX]	= {
+		.mask_clr = __pgprot(_PAGE_RW | _PAGE_DIRTY | _PAGE_NX),
+		.flags = CPA_REQ_COLLAPSE },
+	[CPA_OP_INVALID] = {
+		.mask_clr = __pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_DIRTY) },
+	[CPA_OP_DEFAULT] = { .mask_set = __pgprot(_PAGE_PRESENT | _PAGE_RW) },
+};
+
+int arch_cpa_prepare(struct cpa_data *cpa, enum cpa_op op)
+{
+	cpa_init_op(cpa, &cpa_ops[op]);
+	cpa_supported_masks(cpa);
+	return 0;
+}
+
 /* The direct map, and on 64-bit the high kernel mapping */
 static struct cpa_alias aliases[2] __ro_after_init;
 
@@ -1306,21 +1328,6 @@ static struct cpa_alias aliases[2] __ro_after_init;
  * data: the aliases keep their NX bit.
  */
 static struct cpa_arch_info cpa_info __ro_after_init = {
-	.ops = {
-		[CPA_OP_RO]	= {
-			.mask_clr = __pgprot(_PAGE_RW | _PAGE_DIRTY) },
-		[CPA_OP_RW]	= { .mask_set = __pgprot(_PAGE_RW) },
-		[CPA_OP_X]	= { .mask_clr = __pgprot(_PAGE_NX) },
-		[CPA_OP_NX]	= { .mask_set = __pgprot(_PAGE_NX) },
-		[CPA_OP_ROX]	= {
-			.mask_clr = __pgprot(_PAGE_RW | _PAGE_DIRTY | _PAGE_NX),
-			.flags = CPA_REQ_COLLAPSE },
-		[CPA_OP_INVALID] = {
-			.mask_clr = __pgprot(_PAGE_PRESENT | _PAGE_RW |
-					     _PAGE_DIRTY) },
-		[CPA_OP_DEFAULT] = {
-			.mask_set = __pgprot(_PAGE_PRESENT | _PAGE_RW) },
-	},
 	.aliases = aliases,
 	.alias_bits = __pgprot(~_PAGE_NX),
 };
@@ -1328,10 +1335,6 @@ static struct cpa_arch_info cpa_info __ro_after_init = {
 const struct cpa_arch_info * __init arch_cpa_setup(void)
 {
 	struct cpa_alias *direct_map = &aliases[0];
-	int i;
-
-	for (i = 0; i < CPA_OP_NR; i++)
-		cpa_supported_masks(&cpa_info.ops[i]);
 
 	/* On 32-bit, the direct map ends with the low memory */
 	direct_map->addr = PAGE_OFFSET;

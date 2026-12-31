@@ -9,34 +9,28 @@
 #include <asm/set_memory.h>
 #include <asm/tlbflush.h>
 
-static const struct cpa_arch_info cpa_info = {
-	.ops = {
-		[CPA_OP_RO]	= {
-			.mask_clr = __pgprot(_PAGE_WRITE | _PAGE_DIRTY) },
-		[CPA_OP_RW]	= {
-			.mask_set = __pgprot(_PAGE_WRITE | _PAGE_DIRTY) },
-		[CPA_OP_X]	= { .mask_clr = __pgprot(_PAGE_NO_EXEC) },
-		[CPA_OP_NX]	= { .mask_set = __pgprot(_PAGE_NO_EXEC) },
-		[CPA_OP_ROX]	= {
-			.mask_clr = __pgprot(_PAGE_WRITE | _PAGE_DIRTY |
-					     _PAGE_NO_EXEC) },
-		[CPA_OP_INVALID] = {
-			.mask_clr = __pgprot(_PAGE_PRESENT | _PAGE_VALID) },
-		[CPA_OP_DEFAULT] = { .mask_set = PAGE_KERNEL },
-	},
+static const struct cpa_data cpa_ops[CPA_OP_NR] = {
+	[CPA_OP_RO]	= {
+		.mask_clr = __pgprot(_PAGE_WRITE | _PAGE_DIRTY) },
+	[CPA_OP_RW]	= {
+		.mask_set = __pgprot(_PAGE_WRITE | _PAGE_DIRTY) },
+	[CPA_OP_X]	= { .mask_clr = __pgprot(_PAGE_NO_EXEC) },
+	[CPA_OP_NX]	= { .mask_set = __pgprot(_PAGE_NO_EXEC) },
+	[CPA_OP_ROX]	= {
+		.mask_clr = __pgprot(_PAGE_WRITE | _PAGE_DIRTY |
+				     _PAGE_NO_EXEC) },
+	[CPA_OP_INVALID] = {
+		.mask_clr = __pgprot(_PAGE_PRESENT | _PAGE_VALID) },
+	[CPA_OP_DEFAULT] = { .mask_set = PAGE_KERNEL },
 };
 
-const struct cpa_arch_info * __init arch_cpa_setup(void)
+int arch_cpa_prepare(struct cpa_data *cpa, enum cpa_op op)
 {
-	return &cpa_info;
-}
-
-/* The direct mapping windows below vm_map_base have no page tables */
-int arch_cpa_check_range(struct cpa_data *cpa)
-{
+	/* The direct mapping windows below vm_map_base have no page tables */
 	if (cpa->addr < vm_map_base)
-		return 1;
+		return 0;
 
+	cpa_init_op(cpa, &cpa_ops[op]);
 	return 0;
 }
 

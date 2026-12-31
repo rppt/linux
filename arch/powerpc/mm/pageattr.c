@@ -98,37 +98,42 @@ int change_memory_attr(unsigned long addr, int numpages, long action)
 }
 
 /* RO and ROX keep the dirty bit */
-static const struct cpa_arch_info cpa_info = {
-	.ops = {
-		[CPA_OP_RO]	= PROT_CHANGE(_PAGE_KERNEL_RW & ~_PAGE_DIRTY,
-					      _PAGE_KERNEL_RO),
-		[CPA_OP_RW]	= PROT_CHANGE(_PAGE_KERNEL_RO, _PAGE_KERNEL_RW),
-		[CPA_OP_X]	= PROT_CHANGE(_PAGE_KERNEL_RO, _PAGE_KERNEL_ROX),
-		[CPA_OP_NX]	= PROT_CHANGE(_PAGE_KERNEL_ROX, _PAGE_KERNEL_RO),
-		[CPA_OP_ROX]	= PROT_CHANGE(_PAGE_KERNEL_RW & ~_PAGE_DIRTY,
-					      _PAGE_KERNEL_ROX),
-	},
+static const struct cpa_data cpa_ops[CPA_OP_NR] = {
+	[CPA_OP_RO]	= PROT_CHANGE(_PAGE_KERNEL_RW & ~_PAGE_DIRTY,
+				      _PAGE_KERNEL_RO),
+	[CPA_OP_RW]	= PROT_CHANGE(_PAGE_KERNEL_RO, _PAGE_KERNEL_RW),
+	[CPA_OP_X]	= PROT_CHANGE(_PAGE_KERNEL_RO, _PAGE_KERNEL_ROX),
+	[CPA_OP_NX]	= PROT_CHANGE(_PAGE_KERNEL_ROX, _PAGE_KERNEL_RO),
+	[CPA_OP_ROX]	= PROT_CHANGE(_PAGE_KERNEL_RW & ~_PAGE_DIRTY,
+				      _PAGE_KERNEL_ROX),
 };
 
-const struct cpa_arch_info * __init arch_cpa_setup(void)
+int arch_cpa_prepare(struct cpa_data *cpa, enum cpa_op op)
 {
-	return &cpa_info;
-}
+	int ret;
 
-int arch_cpa_check_range(struct cpa_data *cpa)
-{
-	return check_range(cpa->addr);
+	ret = check_range(cpa->addr);
+	if (ret)
+		return ret;
+
+	cpa_init_op(cpa, &cpa_ops[op]);
+	return 0;
 }
 
 #ifdef CONFIG_PPC32
 /* Parts of the linear map have no page tables (BATs, pinned TLB entries) */
 int change_kernel_attr(unsigned long addr, int numpages, enum cpa_op op)
 {
-	struct cpa_data cpa = cpa_info.ops[op];
+	struct cpa_data cpa = {
+		.addr = addr,
+		.numpages = numpages,
+		.flags = CPA_REQ_SKIP_HOLES,
+	};
+	int ret;
 
-	cpa.addr = addr;
-	cpa.numpages = numpages;
-	cpa.flags |= CPA_REQ_SKIP_HOLES;
+	ret = arch_cpa_prepare(&cpa, op);
+	if (ret)
+		return ret;
 
 	return change_page_attr(&cpa);
 }
@@ -151,12 +156,13 @@ void arch_cpa_decode_leaf(struct cpa_leaf *leaf)
 }
 
 /* A large leaf can be neither split nor changed */
-pgprot_t arch_cpa_adjust_prot(const struct cpa_leaf *leaf, pgprot_t prot)
+pgprot_t arch_cpa_new_prot(const struct cpa_data *cpa,
+			   const struct cpa_leaf *leaf)
 {
 	if (leaf->level != PGTABLE_LEVEL_PTE)
 		return leaf->prot;
 
-	return prot;
+	return cpa_req_prot(cpa, leaf);
 }
 
 void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot)

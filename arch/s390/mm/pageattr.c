@@ -388,6 +388,33 @@ void arch_cpa_collapse(struct cpa_data *cpa)
 		collapse_page_attr(cpa->addr, end);
 }
 
+static const struct cpa_data cpa_ops[CPA_OP_NR] = {
+	[CPA_OP_RO]	= { .mask_set = __pgprot(_PAGE_PROTECT),
+			    .mask_clr = __pgprot(_PAGE_WRITE | _PAGE_DIRTY) },
+	[CPA_OP_RW]	= { .mask_set = __pgprot(_PAGE_WRITE | _PAGE_DIRTY),
+			    .mask_clr = __pgprot(_PAGE_PROTECT) },
+	[CPA_OP_X]	= { .mask_clr = __pgprot(_PAGE_NOEXEC) },
+	[CPA_OP_NX]	= { .mask_set = __pgprot(_PAGE_NOEXEC) },
+	[CPA_OP_ROX]	= { .mask_set = __pgprot(_PAGE_PROTECT),
+			    .mask_clr = __pgprot(_PAGE_WRITE | _PAGE_DIRTY |
+						 _PAGE_NOEXEC),
+			    .flags = CPA_REQ_COLLAPSE },
+	[CPA_OP_INVALID] = { .mask_set = __pgprot(_PAGE_INVALID) },
+	[CPA_OP_DEFAULT] = { .mask_set = __pgprot(__PAGE_KERNEL),
+			     .mask_clr = __pgprot(~PAGE_MASK &
+						  ~_PAGE_KERNEL_4K) },
+};
+
+int arch_cpa_prepare(struct cpa_data *cpa, enum cpa_op op)
+{
+	cpa_init_op(cpa, &cpa_ops[op]);
+
+	/* _PAGE_NOEXEC needs the instruction-execution-protection facility */
+	cpa->mask_set = __pgprot(pgprot_val(cpa->mask_set) & page_noexec_mask);
+	cpa->mask_clr = __pgprot(pgprot_val(cpa->mask_clr) & page_noexec_mask);
+	return 0;
+}
+
 static struct cpa_alias identity_map __ro_after_init;
 
 /*
@@ -396,25 +423,6 @@ static struct cpa_alias identity_map __ro_after_init;
  * pages within the identity map non-executable.
  */
 static struct cpa_arch_info cpa_info __ro_after_init = {
-	.ops = {
-		[CPA_OP_RO]	= {
-			.mask_set = __pgprot(_PAGE_PROTECT),
-			.mask_clr = __pgprot(_PAGE_WRITE | _PAGE_DIRTY) },
-		[CPA_OP_RW]	= {
-			.mask_set = __pgprot(_PAGE_WRITE | _PAGE_DIRTY),
-			.mask_clr = __pgprot(_PAGE_PROTECT) },
-		[CPA_OP_X]	= { .mask_clr = __pgprot(_PAGE_NOEXEC) },
-		[CPA_OP_NX]	= { .mask_set = __pgprot(_PAGE_NOEXEC) },
-		[CPA_OP_ROX]	= {
-			.mask_set = __pgprot(_PAGE_PROTECT),
-			.mask_clr = __pgprot(_PAGE_WRITE | _PAGE_DIRTY |
-					     _PAGE_NOEXEC),
-			.flags = CPA_REQ_COLLAPSE },
-		[CPA_OP_INVALID] = { .mask_set = __pgprot(_PAGE_INVALID) },
-		[CPA_OP_DEFAULT] = {
-			.mask_set = __pgprot(__PAGE_KERNEL),
-			.mask_clr = __pgprot(~PAGE_MASK & ~_PAGE_KERNEL_4K) },
-	},
 	.aliases = &identity_map,
 	.alias_bits = __pgprot(_PAGE_PROTECT | _PAGE_WRITE | _PAGE_DIRTY),
 };
@@ -436,17 +444,6 @@ static void __init count_boot_leaves(void)
 /* paging_init() calls it, vmem_map_init() makes the first requests */
 const struct cpa_arch_info * __init arch_cpa_setup(void)
 {
-	struct cpa_data *ops = cpa_info.ops;
-	int i;
-
-	/* _PAGE_NOEXEC needs the instruction-execution-protection facility */
-	for (i = 0; i < CPA_OP_NR; i++) {
-		ops[i].mask_set = __pgprot(pgprot_val(ops[i].mask_set) &
-					   page_noexec_mask);
-		ops[i].mask_clr = __pgprot(pgprot_val(ops[i].mask_clr) &
-					   page_noexec_mask);
-	}
-
 	identity_map.addr = __identity_base;
 	identity_map.nr_pages = ident_map_size >> PAGE_SHIFT;
 	cpa_info.nr_aliases = 1;

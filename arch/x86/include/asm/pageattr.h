@@ -2,8 +2,12 @@
 #ifndef _ASM_X86_PAGEATTR_H
 #define _ASM_X86_PAGEATTR_H
 
-pgprot_t arch_cpa_adjust_prot(const struct cpa_leaf *leaf, pgprot_t prot);
-#define arch_cpa_adjust_prot arch_cpa_adjust_prot
+const struct cpa_arch_info *arch_cpa_setup(void);
+#define arch_cpa_setup arch_cpa_setup
+
+pgprot_t arch_cpa_new_prot(const struct cpa_data *cpa,
+			   const struct cpa_leaf *leaf);
+#define arch_cpa_new_prot arch_cpa_new_prot
 
 bool arch_cpa_can_split_leaf(const struct cpa_leaf *leaf);
 int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table);

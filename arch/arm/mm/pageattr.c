@@ -52,39 +52,35 @@ static int __change_memory_common(unsigned long start, unsigned long size,
 	return ret;
 }
 
-static const struct cpa_arch_info cpa_info = {
-	.ops = {
-		[CPA_OP_RO]	= { .mask_set = __pgprot(L_PTE_RDONLY) },
-		[CPA_OP_RW]	= { .mask_clr = __pgprot(L_PTE_RDONLY) },
-		[CPA_OP_X]	= { .mask_clr = __pgprot(L_PTE_XN) },
-		[CPA_OP_NX]	= { .mask_set = __pgprot(L_PTE_XN) },
-		[CPA_OP_ROX]	= { .mask_set = __pgprot(L_PTE_RDONLY),
-				    .mask_clr = __pgprot(L_PTE_XN) },
-	},
+static const struct cpa_data cpa_ops[CPA_OP_NR] = {
+	[CPA_OP_RO]	= { .mask_set = __pgprot(L_PTE_RDONLY) },
+	[CPA_OP_RW]	= { .mask_clr = __pgprot(L_PTE_RDONLY) },
+	[CPA_OP_X]	= { .mask_clr = __pgprot(L_PTE_XN) },
+	[CPA_OP_NX]	= { .mask_set = __pgprot(L_PTE_XN) },
+	[CPA_OP_ROX]	= { .mask_set = __pgprot(L_PTE_RDONLY),
+			    .mask_clr = __pgprot(L_PTE_XN) },
 };
 
-const struct cpa_arch_info * __init arch_cpa_setup(void)
-{
-	return &cpa_info;
-}
-
-int arch_cpa_check_range(struct cpa_data *cpa)
+int arch_cpa_prepare(struct cpa_data *cpa, enum cpa_op op)
 {
 	unsigned long size = cpa->numpages * PAGE_SIZE;
+	unsigned long start = cpa->addr;
+	bool in_modules, in_vmalloc;
 
-	if (range_in_range(cpa->addr, size, MODULES_VADDR, MODULES_END))
-		return 0;
-	if (range_in_range(cpa->addr, size, VMALLOC_START, VMALLOC_END))
-		return 0;
+	in_modules = range_in_range(start, size, MODULES_VADDR, MODULES_END);
+	in_vmalloc = range_in_range(start, size, VMALLOC_START, VMALLOC_END);
+	if (!in_modules && !in_vmalloc)
+		return -EINVAL;
 
-	return -EINVAL;
+	cpa_init_op(cpa, &cpa_ops[op]);
+	return 0;
 }
 
 void arch_cpa_decode_leaf(struct cpa_leaf *leaf)
 {
 	pte_t pte;
 
-	/* Only pages change, see arch_cpa_adjust_prot() */
+	/* Only pages change, see arch_cpa_new_prot() */
 	if (leaf->level != PGTABLE_LEVEL_PTE) {
 		leaf->pfn = 0;
 		leaf->prot = __pgprot(0);
@@ -97,12 +93,13 @@ void arch_cpa_decode_leaf(struct cpa_leaf *leaf)
 }
 
 /* A section can be neither split nor changed */
-pgprot_t arch_cpa_adjust_prot(const struct cpa_leaf *leaf, pgprot_t prot)
+pgprot_t arch_cpa_new_prot(const struct cpa_data *cpa,
+			   const struct cpa_leaf *leaf)
 {
 	if (leaf->level != PGTABLE_LEVEL_PTE)
 		return leaf->prot;
 
-	return prot;
+	return cpa_req_prot(cpa, leaf);
 }
 
 void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot)

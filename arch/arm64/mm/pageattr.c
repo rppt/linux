@@ -48,6 +48,37 @@ void arch_report_meminfo(struct seq_file *m)
 }
 #endif
 
+static const struct cpa_data cpa_ops[CPA_OP_NR] = {
+	[CPA_OP_RO]	= { .mask_set = __pgprot(PTE_RDONLY),
+			    .mask_clr = __pgprot(PTE_WRITE) },
+	[CPA_OP_RW]	= { .mask_set = __pgprot(PTE_WRITE),
+			    .mask_clr = __pgprot(PTE_RDONLY) },
+	[CPA_OP_X]	= { .mask_set = __pgprot(PTE_GP),
+			    .mask_clr = __pgprot(PTE_PXN) },
+	[CPA_OP_NX]	= { .mask_set = __pgprot(PTE_PXN),
+			    .mask_clr = __pgprot(PTE_GP) },
+	[CPA_OP_ROX]	= { .mask_set = __pgprot(PTE_RDONLY | PTE_GP),
+			    .mask_clr = __pgprot(PTE_WRITE | PTE_PXN) },
+	[CPA_OP_INVALID] = { .mask_set = __pgprot(PTE_PRESENT_INVALID),
+			     .mask_clr = __pgprot(PTE_VALID) },
+	[CPA_OP_DEFAULT] = { .mask_set = __pgprot(PTE_VALID | PTE_WRITE),
+			     .mask_clr = __pgprot(PTE_PRESENT_INVALID |
+						  PTE_RDONLY) },
+};
+
+int arch_cpa_prepare(struct cpa_data *cpa, enum cpa_op op)
+{
+	cpa_init_op(cpa, &cpa_ops[op]);
+
+	/* Executable kernel code is guarded only with BTI */
+	if (system_supports_bti_kernel())
+		return 0;
+
+	pgprot_val(cpa->mask_set) &= ~PTE_GP;
+	pgprot_val(cpa->mask_clr) &= ~PTE_GP;
+	return 0;
+}
+
 static struct cpa_alias linear_map __ro_after_init;
 
 /*
@@ -55,49 +86,14 @@ static struct cpa_alias linear_map __ro_after_init;
  * its write permission.
  */
 static struct cpa_arch_info cpa_info __ro_after_init = {
-	.ops = {
-		[CPA_OP_RO]	= { .mask_set = __pgprot(PTE_RDONLY),
-				    .mask_clr = __pgprot(PTE_WRITE) },
-		[CPA_OP_RW]	= { .mask_set = __pgprot(PTE_WRITE),
-				    .mask_clr = __pgprot(PTE_RDONLY) },
-		[CPA_OP_X]	= { .mask_set = __pgprot(PTE_GP),
-				    .mask_clr = __pgprot(PTE_PXN) },
-		[CPA_OP_NX]	= { .mask_set = __pgprot(PTE_PXN),
-				    .mask_clr = __pgprot(PTE_GP) },
-		[CPA_OP_ROX]	= {
-			.mask_set = __pgprot(PTE_RDONLY | PTE_GP),
-			.mask_clr = __pgprot(PTE_WRITE | PTE_PXN) },
-		[CPA_OP_INVALID] = {
-			.mask_set = __pgprot(PTE_PRESENT_INVALID),
-			.mask_clr = __pgprot(PTE_VALID) },
-		[CPA_OP_DEFAULT] = {
-			.mask_set = __pgprot(PTE_VALID | PTE_WRITE),
-			.mask_clr = __pgprot(PTE_PRESENT_INVALID |
-					     PTE_RDONLY) },
-	},
 	.aliases = &linear_map,
 	.alias_bits = __pgprot(PTE_RDONLY | PTE_WRITE),
 };
-
-/* Executable kernel code is guarded only with BTI */
-static void __init drop_gp_without_bti(struct cpa_data *ops)
-{
-	int i;
-
-	if (system_supports_bti_kernel())
-		return;
-
-	for (i = 0; i < CPA_OP_NR; i++) {
-		pgprot_val(ops[i].mask_set) &= ~PTE_GP;
-		pgprot_val(ops[i].mask_clr) &= ~PTE_GP;
-	}
-}
 
 const struct cpa_arch_info * __init arch_cpa_setup(void)
 {
 	s64 start;
 
-	drop_gp_without_bti(cpa_info.ops);
 	if (!rodata_full)
 		return &cpa_info;
 

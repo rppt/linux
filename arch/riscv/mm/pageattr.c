@@ -72,26 +72,29 @@ void arch_cpa_flush(struct cpa_data *cpa, const struct cpa_flush_info *flush)
 	flush_tlb_kernel_range(flush->range.start, flush->range.end);
 }
 
+static const struct cpa_data cpa_ops[CPA_OP_NR] = {
+	[CPA_OP_RO]	= { .mask_set = __pgprot(_PAGE_READ),
+			    .mask_clr = __pgprot(_PAGE_WRITE) },
+	[CPA_OP_RW]	= { .mask_set = __pgprot(_PAGE_READ | _PAGE_WRITE) },
+	[CPA_OP_X]	= { .mask_set = __pgprot(_PAGE_EXEC) },
+	[CPA_OP_NX]	= { .mask_clr = __pgprot(_PAGE_EXEC) },
+	[CPA_OP_ROX]	= { .mask_set = __pgprot(_PAGE_READ | _PAGE_EXEC),
+			    .mask_clr = __pgprot(_PAGE_WRITE) },
+	[CPA_OP_INVALID] = { .mask_clr = __pgprot(_PAGE_PRESENT) },
+	[CPA_OP_DEFAULT] = { .mask_set = PAGE_KERNEL,
+			     .mask_clr = __pgprot(_PAGE_EXEC) },
+};
+
+int arch_cpa_prepare(struct cpa_data *cpa, enum cpa_op op)
+{
+	cpa_init_op(cpa, &cpa_ops[op]);
+	return 0;
+}
+
 static struct cpa_alias linear_map __ro_after_init;
 
 /* The linear map alias of a range never becomes executable */
 static struct cpa_arch_info cpa_info __ro_after_init = {
-	.ops = {
-		[CPA_OP_RO]	= { .mask_set = __pgprot(_PAGE_READ),
-				    .mask_clr = __pgprot(_PAGE_WRITE) },
-		[CPA_OP_RW]	= {
-			.mask_set = __pgprot(_PAGE_READ | _PAGE_WRITE) },
-		[CPA_OP_X]	= { .mask_set = __pgprot(_PAGE_EXEC) },
-		[CPA_OP_NX]	= { .mask_clr = __pgprot(_PAGE_EXEC) },
-		[CPA_OP_ROX]	= {
-			.mask_set = __pgprot(_PAGE_READ | _PAGE_EXEC),
-			.mask_clr = __pgprot(_PAGE_WRITE) },
-		[CPA_OP_INVALID] = {
-			.mask_clr = __pgprot(_PAGE_PRESENT) },
-		[CPA_OP_DEFAULT] = {
-			.mask_set = PAGE_KERNEL,
-			.mask_clr = __pgprot(_PAGE_EXEC) },
-	},
 	.aliases = &linear_map,
 	.alias_bits = __pgprot(~_PAGE_EXEC),
 };

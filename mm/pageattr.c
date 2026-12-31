@@ -227,12 +227,6 @@ static bool partial_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 	return leaf->addr < cpa->addr || leaf->addr + leaf->size > cpa->end;
 }
 
-static pgprot_t cpa_req_prot(struct cpa_data *cpa, struct cpa_leaf *leaf)
-{
-	return __pgprot((pgprot_val(leaf->prot) & ~pgprot_val(cpa->mask_clr)) |
-			pgprot_val(cpa->mask_set));
-}
-
 static bool should_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 {
 	pgprot_t prot = cpa_req_prot(cpa, leaf);
@@ -246,7 +240,7 @@ static bool should_split_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 	if (partial_leaf(cpa, leaf))
 		return true;
 
-	return pgprot_val(arch_cpa_adjust_prot(leaf, prot)) != pgprot_val(prot);
+	return pgprot_val(arch_cpa_new_prot(cpa, leaf)) != pgprot_val(prot);
 }
 
 static unsigned long direct_map_addr(unsigned long pfn)
@@ -337,9 +331,8 @@ free_table:
 
 static bool update_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 {
-	pgprot_t prot = cpa_req_prot(cpa, leaf);
+	pgprot_t prot = arch_cpa_new_prot(cpa, leaf);
 
-	prot = arch_cpa_adjust_prot(leaf, prot);
 	if (pgprot_val(prot) == pgprot_val(leaf->prot)) {
 		leaf_stat_inc(leaf, LEAF_UNCHANGED);
 		return false;
@@ -521,12 +514,6 @@ int change_page_attr_noflush(struct cpa_data *cpa,
 	if (request_is_noop(cpa))
 		return 0;
 
-	ret = arch_cpa_check_range(cpa);
-	if (ret > 0)
-		return 0;
-	if (ret)
-		return ret;
-
 	scoped_guard(mutex, &cpa_lock)
 		ret = __change_page_attr(cpa, &flush);
 
@@ -548,12 +535,6 @@ int change_page_attr(struct cpa_data *cpa)
 
 	if (request_is_noop(cpa))
 		return 0;
-
-	ret = arch_cpa_check_range(cpa);
-	if (ret > 0)
-		return 0;
-	if (ret)
-		return ret;
 
 	/*
 	 * Unused kmaps and lazily unmapped vmap areas may still map the pages
@@ -579,18 +560,25 @@ int change_page_attr(struct cpa_data *cpa)
 
 void __init cpa_init(void)
 {
+	static const struct cpa_arch_info no_aliases;
+
 	if (cpa_info)
 		return;
 
-	cpa_info = arch_cpa_setup();
+	cpa_info = arch_cpa_setup() ?: &no_aliases;
 }
 
 static int set_memory_op(unsigned long addr, int numpages, enum cpa_op op)
 {
-	struct cpa_data cpa = cpa_info->ops[op];
+	struct cpa_data cpa = {
+		.addr = addr,
+		.numpages = numpages,
+	};
+	int ret;
 
-	cpa.addr = addr;
-	cpa.numpages = numpages;
+	ret = arch_cpa_prepare(&cpa, op);
+	if (ret)
+		return ret;
 
 	return change_page_attr(&cpa);
 }
@@ -624,14 +612,19 @@ int set_memory_rox(unsigned long addr, int numpages)
 static int set_direct_map_op(struct page *page, unsigned int nr,
 			     enum cpa_op op)
 {
-	struct cpa_data cpa = cpa_info->ops[op];
+	struct cpa_data cpa = {
+		.addr = (unsigned long)page_address(page),
+		.numpages = nr,
+		.flags = CPA_REQ_NO_CHECK_ALIAS,
+	};
+	int ret;
 
 	if (!can_set_direct_map())
 		return 0;
 
-	cpa.addr = (unsigned long)page_address(page);
-	cpa.numpages = nr;
-	cpa.flags |= CPA_REQ_NO_CHECK_ALIAS;
+	ret = arch_cpa_prepare(&cpa, op);
+	if (ret)
+		return ret;
 
 	return change_page_attr_noflush(&cpa, NULL);
 }

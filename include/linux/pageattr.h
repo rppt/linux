@@ -70,17 +70,28 @@ struct cpa_alias {
 };
 
 /*
- * What the core needs to know about the architecture: the requests of
- * set_memory_*() and set_direct_map_*(), and the mappings that requests
- * change along with their range, like the direct map. The aliases follow
- * only the bits in @alias_bits.
+ * The mappings that requests change along with their range, like the direct
+ * map. The aliases follow only the bits in @alias_bits.
  */
 struct cpa_arch_info {
-	struct cpa_data		ops[CPA_OP_NR];
 	const struct cpa_alias	*aliases;
 	unsigned int		nr_aliases;
 	pgprot_t		alias_bits;
 };
+
+static inline pgprot_t cpa_req_prot(const struct cpa_data *cpa,
+				    const struct cpa_leaf *leaf)
+{
+	return __pgprot((pgprot_val(leaf->prot) & ~pgprot_val(cpa->mask_clr)) |
+			pgprot_val(cpa->mask_set));
+}
+
+static inline void cpa_init_op(struct cpa_data *cpa, const struct cpa_data *op)
+{
+	cpa->mask_set = op->mask_set;
+	cpa->mask_clr = op->mask_clr;
+	cpa->flags |= op->flags;
+}
 
 #include <asm/pageattr.h>
 
@@ -110,11 +121,19 @@ int change_page_attr(struct cpa_data *cpa);
 void direct_map_count_update(unsigned long size, long nr);
 void cpa_report_meminfo(struct seq_file *m, unsigned long sizes);
 
-/* Describe the architecture, once its boot features are known */
-const struct cpa_arch_info *arch_cpa_setup(void);
+/* The aliases, once the boot features are known */
+#ifndef arch_cpa_setup
+static inline const struct cpa_arch_info *arch_cpa_setup(void)
+{
+	return NULL;
+}
+#endif
 
 /* mm_core_init() calls it, an architecture with earlier requests first */
 void cpa_init(void);
+
+/* The masks and flags of @op for @cpa, empty when it changes nothing */
+int arch_cpa_prepare(struct cpa_data *cpa, enum cpa_op op);
 
 /* The hooks run with cpa_lock held */
 void arch_cpa_decode_leaf(struct cpa_leaf *leaf);
@@ -135,23 +154,12 @@ static inline void arch_cpa_flush_split(void)
 }
 #endif
 
-/*
- * 0 when the page tables map @cpa's range, 1 when the architecture maps it
- * without them and the request does nothing, or the error it fails with
- */
-#ifndef arch_cpa_check_range
-static inline int arch_cpa_check_range(struct cpa_data *cpa)
+/* A large leaf whose new protection differs from the request is split */
+#ifndef arch_cpa_new_prot
+static inline pgprot_t arch_cpa_new_prot(const struct cpa_data *cpa,
+					 const struct cpa_leaf *leaf)
 {
-	return 0;
-}
-#endif
-
-/* The part of @prot that @leaf allows, a large leaf allowing less is split */
-#ifndef arch_cpa_adjust_prot
-static inline pgprot_t arch_cpa_adjust_prot(const struct cpa_leaf *leaf,
-					    pgprot_t prot)
-{
-	return prot;
+	return cpa_req_prot(cpa, leaf);
 }
 #endif
 
