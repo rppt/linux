@@ -13,6 +13,10 @@ struct cpa_data {
 	pgprot_t	mask_clr;
 	unsigned long	numpages;
 	unsigned int	flags;
+
+	/* The walk, set by the core */
+	unsigned long	end;
+	unsigned long	curaddr;
 };
 
 /*

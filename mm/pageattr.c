@@ -222,16 +222,9 @@ void *cpa_alloc_pgtable(const struct cpa_leaf *leaf)
 	return table;
 }
 
-static unsigned long range_end(struct cpa_data *cpa)
-{
-	return cpa->addr + cpa->numpages * PAGE_SIZE;
-}
-
 static bool partial_leaf(struct cpa_data *cpa, struct cpa_leaf *leaf)
 {
-	unsigned long end = leaf->addr + leaf->size;
-
-	return leaf->addr < cpa->addr || end > range_end(cpa);
+	return leaf->addr < cpa->addr || leaf->addr + leaf->size > cpa->end;
 }
 
 static pgprot_t cpa_req_prot(struct cpa_data *cpa, struct cpa_leaf *leaf)
@@ -383,48 +376,33 @@ static bool request_is_noop(struct cpa_data *cpa)
 
 static const struct cpa_arch_info *cpa_info __ro_after_init;
 
-/* Where @alias maps the @nr pages from @pfn, clipped to what it maps */
-static unsigned long alias_start(const struct cpa_alias *alias,
-				 unsigned long addr, unsigned long pfn,
-				 unsigned long *nr)
-{
-	unsigned long size = alias->nr_pages << PAGE_SHIFT;
-	unsigned long first, last;
-
-	/* The range is in the alias itself */
-	if (addr - alias->addr < size)
-		return 0;
-
-	first = max(pfn, alias->pfn);
-	last = min(pfn + *nr, alias->pfn + alias->nr_pages);
-	if (first >= last)
-		return 0;
-
-	*nr = last - first;
-	return alias->addr + ((first - alias->pfn) << PAGE_SHIFT);
-}
-
+/* The request for the part of @leaf in @cpa that @alias maps elsewhere */
 static bool make_alias_request(struct cpa_data *cpa, struct cpa_leaf *leaf,
-			       unsigned long addr,
 			       const struct cpa_alias *alias,
 			       struct cpa_data *req)
 {
+	unsigned long addr = cpa->curaddr;
+	unsigned long end = min(leaf->addr + leaf->size, cpa->end);
 	unsigned long pfn = leaf->pfn + ((addr - leaf->addr) >> PAGE_SHIFT);
-	unsigned long end = min(leaf->addr + leaf->size, range_end(cpa));
 	unsigned long nr = (end - addr) >> PAGE_SHIFT;
 	pgprot_t bits = cpa_info->alias_bits;
-	unsigned long start;
+	unsigned long first, last;
 
 	if (cpa->flags & CPA_REQ_NO_CHECK_ALIAS)
 		return false;
+	/* The range is in the alias itself */
+	if (addr - alias->addr < alias->nr_pages << PAGE_SHIFT)
+		return false;
 
-	start = alias_start(alias, addr, pfn, &nr);
-	if (!start)
+	first = max(pfn, alias->pfn);
+	last = min(pfn + nr, alias->pfn + alias->nr_pages);
+	if (first >= last)
 		return false;
 
 	*req = *cpa;
-	req->addr = start;
-	req->numpages = nr;
+	req->addr = alias->addr + ((first - alias->pfn) << PAGE_SHIFT);
+	req->numpages = last - first;
+	req->end = req->addr + req->numpages * PAGE_SIZE;
 	req->mask_set = __pgprot(pgprot_val(cpa->mask_set) & pgprot_val(bits));
 	req->mask_clr = __pgprot(pgprot_val(cpa->mask_clr) & pgprot_val(bits));
 	/* Aliases may have holes and never follow other aliases */
@@ -435,19 +413,18 @@ static bool make_alias_request(struct cpa_data *cpa, struct cpa_leaf *leaf,
 
 static int split_range(struct cpa_data *cpa, struct cpa_flush_info *flush)
 {
-	unsigned long end = range_end(cpa);
 	const struct cpa_alias *alias;
-	unsigned long addr = cpa->addr;
 	struct cpa_leaf leaf;
 	struct cpa_data req;
 	unsigned int i;
 	int ret;
 
-	while (addr < end) {
-		if (!lookup_leaf(addr, &leaf)) {
+	cpa->curaddr = cpa->addr;
+	while (cpa->curaddr < cpa->end) {
+		if (!lookup_leaf(cpa->curaddr, &leaf)) {
 			if (!(cpa->flags & CPA_REQ_SKIP_HOLES))
 				return -EFAULT;
-			addr = leaf.addr + leaf.size;
+			cpa->curaddr = leaf.addr + leaf.size;
 			continue;
 		}
 
@@ -460,7 +437,7 @@ static int split_range(struct cpa_data *cpa, struct cpa_flush_info *flush)
 
 		for (i = 0; i < cpa_info->nr_aliases; i++) {
 			alias = &cpa_info->aliases[i];
-			if (!make_alias_request(cpa, &leaf, addr, alias, &req))
+			if (!make_alias_request(cpa, &leaf, alias, &req))
 				continue;
 
 			ret = split_range(&req, flush);
@@ -468,7 +445,7 @@ static int split_range(struct cpa_data *cpa, struct cpa_flush_info *flush)
 				return ret;
 		}
 
-		addr = leaf.addr + leaf.size;
+		cpa->curaddr = leaf.addr + leaf.size;
 	}
 
 	return 0;
@@ -490,17 +467,16 @@ static void update_alias(struct cpa_data *req, struct cpa_flush_info *flush)
 
 static void update_range(struct cpa_data *cpa, struct cpa_flush_info *flush)
 {
-	unsigned long end = range_end(cpa);
 	const struct cpa_alias *alias;
-	unsigned long addr = cpa->addr;
 	struct cpa_leaf leaf;
 	struct cpa_data req;
 	unsigned int i;
 
-	while (addr < end) {
-		if (!lookup_leaf(addr, &leaf)) {
+	cpa->curaddr = cpa->addr;
+	while (cpa->curaddr < cpa->end) {
+		if (!lookup_leaf(cpa->curaddr, &leaf)) {
 			VM_WARN_ON_ONCE(!(cpa->flags & CPA_REQ_SKIP_HOLES));
-			addr = leaf.addr + leaf.size;
+			cpa->curaddr = leaf.addr + leaf.size;
 			continue;
 		}
 
@@ -509,11 +485,11 @@ static void update_range(struct cpa_data *cpa, struct cpa_flush_info *flush)
 
 		for (i = 0; i < cpa_info->nr_aliases; i++) {
 			alias = &cpa_info->aliases[i];
-			if (make_alias_request(cpa, &leaf, addr, alias, &req))
+			if (make_alias_request(cpa, &leaf, alias, &req))
 				update_alias(&req, flush);
 		}
 
-		addr = leaf.addr + leaf.size;
+		cpa->curaddr = leaf.addr + leaf.size;
 	}
 }
 
@@ -524,6 +500,7 @@ static int __change_page_attr(struct cpa_data *cpa,
 
 	lockdep_assert_held(&cpa_lock);
 
+	cpa->end = cpa->addr + cpa->numpages * PAGE_SIZE;
 	arch_cpa_begin();
 	ret = split_range(cpa, flush);
 	if (flush->split)
