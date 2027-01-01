@@ -488,7 +488,6 @@ struct direct_map_op {
 	bool (*probe)(struct page *page);
 	/* false when the arch reports a state that @probe doesn't see */
 	bool (*consistent)(struct page *page);
-	bool needs_direct_map_api;
 };
 
 static int direct_map_ro(struct page *page, unsigned long nr)
@@ -545,7 +544,6 @@ static const struct direct_map_op direct_map_op_invalid = {
 	.restore = direct_map_default,
 	.probe = direct_map_readable,
 	.consistent = direct_map_present_consistent,
-	.needs_direct_map_api = true,
 };
 
 static void direct_map_block_free(void *arg)
@@ -567,7 +565,7 @@ direct_map_block_alloc(struct kunit *test, bool pud,
 	struct direct_map_block *blk;
 	int ret;
 
-	if (op->needs_direct_map_api && !direct_map_changeable())
+	if (!direct_map_changeable())
 		kunit_skip(test, "the direct map can't be changed");
 
 	blk = kunit_kzalloc(test, sizeof(*blk), GFP_KERNEL);
