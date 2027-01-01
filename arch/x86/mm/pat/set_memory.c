@@ -827,6 +827,25 @@ void arch_cpa_modify_leaf(struct cpa_leaf *leaf, pgprot_t prot)
 		__set_pmd_pte(leaf->kpte, leaf->addr, pte);
 }
 
+/* Before the page allocator runs, the tables come from memblock */
+void *arch_cpa_alloc_pgtable(const struct cpa_leaf *leaf)
+{
+	if (!after_bootmem)
+		return alloc_low_page();
+	if (leaf->level == PGTABLE_LEVEL_PMD)
+		return pte_alloc_one_kernel(&init_mm);
+
+	return pmd_alloc_one(&init_mm, leaf->addr);
+}
+
+void arch_cpa_free_pgtable(const struct cpa_leaf *leaf, void *table)
+{
+	if (leaf->level == PGTABLE_LEVEL_PMD)
+		pte_free_kernel(&init_mm, table);
+	else
+		pmd_free(&init_mm, table);
+}
+
 bool arch_cpa_can_split_leaf(const struct cpa_leaf *leaf)
 {
 	return leaf->level == PGTABLE_LEVEL_PMD ||

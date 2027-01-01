@@ -1335,6 +1335,12 @@ failed:
 
 void __init arch_mm_preinit(void)
 {
+	unsigned long brk_end = PAGE_ALIGN(_brk_end);
+	unsigned long tail = roundup(brk_end, PMD_SIZE) - brk_end;
+
+	/* The page allocator gets the rest of the large page that maps brk */
+	set_memory_np_noalias(brk_end, tail >> PAGE_SHIFT);
+
 	pci_iommu_alloc();
 }
 
