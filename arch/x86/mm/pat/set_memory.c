@@ -74,38 +74,6 @@ within(unsigned long addr, unsigned long start, unsigned long end)
 	return addr >= start && addr < end;
 }
 
-#ifdef CONFIG_X86_64
-
-/*
- * The kernel image is mapped into two places in the virtual address space
- * (addresses without KASLR, of course):
- *
- * 1. The kernel direct map (0xffff880000000000)
- * 2. The "high kernel map" (0xffffffff81000000)
- *
- * We actually execute out of #2. If we get the address of a kernel symbol, it
- * points to #2, but almost all physical-to-virtual translations point to #1.
- *
- * This is so that we can have both a directmap of all physical memory *and*
- * take full advantage of the limited (s32) immediate addressing range (2G)
- * of x86_64.
- *
- * See Documentation/arch/x86/x86_64/mm.rst for more detail.
- */
-
-static inline unsigned long highmap_start_pfn(void)
-{
-	return __pa_symbol(_text) >> PAGE_SHIFT;
-}
-
-static inline unsigned long highmap_end_pfn(void)
-{
-	/* Do not reference physical address outside the kernel. */
-	return __pa_symbol(roundup(_brk_end, PMD_SIZE) - 1) >> PAGE_SHIFT;
-}
-
-#endif
-
 /*
  * See set_mce_nospec().
  *
@@ -1341,36 +1309,26 @@ int arch_cpa_prepare(struct cpa_data *cpa, enum cpa_op op)
 	return 0;
 }
 
-/* The direct map, and on 64-bit the high kernel mapping */
-static struct cpa_alias aliases[2] __ro_after_init;
-
 /*
- * The direct map always has NX set, and the high kernel mapping also covers
- * data: the aliases keep their NX bit.
+ * The high kernel mapping maps no page that the page allocator owns, so
+ * the direct map is the only alias. It always has NX set and keeps it.
  */
+static struct cpa_alias direct_map __ro_after_init;
+
 static struct cpa_arch_info cpa_info __ro_after_init = {
-	.aliases = aliases,
+	.aliases = &direct_map,
+	.nr_aliases = 1,
 	.alias_bits = __pgprot(~_PAGE_NX),
 };
 
 const struct cpa_arch_info * __init arch_cpa_setup(void)
 {
-	struct cpa_alias *direct_map = &aliases[0];
-
 	/* On 32-bit, the direct map ends with the low memory */
-	direct_map->addr = PAGE_OFFSET;
+	direct_map.addr = PAGE_OFFSET;
 	if (IS_ENABLED(CONFIG_X86_64))
-		direct_map->nr_pages = PHYS_PFN(DIRECT_MAP_PHYSMEM_END) + 1;
+		direct_map.nr_pages = PHYS_PFN(DIRECT_MAP_PHYSMEM_END) + 1;
 	else
-		direct_map->nr_pages = max_low_pfn;
-	cpa_info.nr_aliases = 1;
-
-#ifdef CONFIG_X86_64
-	aliases[1].addr = (unsigned long)_text;
-	aliases[1].pfn = highmap_start_pfn();
-	aliases[1].nr_pages = highmap_end_pfn() - aliases[1].pfn + 1;
-	cpa_info.nr_aliases = 2;
-#endif
+		direct_map.nr_pages = max_low_pfn;
 
 	return &cpa_info;
 }
