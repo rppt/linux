@@ -10,7 +10,8 @@ pgprot_t arch_cpa_new_prot(const struct cpa_data *cpa,
 #define arch_cpa_new_prot arch_cpa_new_prot
 
 bool arch_cpa_can_split_leaf(const struct cpa_leaf *leaf);
-int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table);
+int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table,
+			unsigned long *size);
 #define arch_cpa_split_leaf arch_cpa_split_leaf
 
 void arch_cpa_flush_split(void);

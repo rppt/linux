@@ -759,7 +759,8 @@ bool arch_cpa_can_split_leaf(const struct cpa_leaf *leaf)
 }
 
 /* A block splits into contiguous groups, which keep the TLB footprint low */
-int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table)
+int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table,
+			unsigned long *size)
 {
 	pmd_t *pmdp = (pmd_t *)leaf->kpte;
 	pud_t *pudp = (pud_t *)leaf->kpte;
@@ -768,16 +769,21 @@ int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table)
 	switch (leaf->level) {
 	case PGTABLE_LEVEL_PTE:
 		split_contpte(leaf->kpte);
+		*size = PAGE_SIZE;
 		break;
 	case PGTABLE_LEVEL_PMD:
-		if (table)
+		if (table) {
 			__split_pmd(pmdp, pmdp_get(pmdp), virt_to_phys(table),
 				    true);
-		else
+			*size = CONT_PTE_SIZE;
+		} else {
 			split_contpmd(pmdp);
+			*size = PMD_SIZE;
+		}
 		break;
 	case PGTABLE_LEVEL_PUD:
 		__split_pud(pudp, pudp_get(pudp), virt_to_phys(table), true);
+		*size = CONT_PMD_SIZE;
 		break;
 	default:
 		ret = -EINVAL;

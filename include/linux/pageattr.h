@@ -163,14 +163,18 @@ static inline pgprot_t arch_cpa_new_prot(const struct cpa_data *cpa,
 }
 #endif
 
-/* @table is NULL for a group of contiguous entries */
+/*
+ * @table is NULL for a group of contiguous entries. @size is the size of the
+ * entries that replace @leaf.
+ */
 #ifndef arch_cpa_split_leaf
 static inline bool arch_cpa_can_split_leaf(const struct cpa_leaf *leaf)
 {
 	return false;
 }
 
-static inline int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table)
+static inline int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table,
+				      unsigned long *size)
 {
 	return -EINVAL;
 }

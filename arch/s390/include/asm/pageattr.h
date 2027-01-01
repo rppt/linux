@@ -16,7 +16,8 @@ static inline bool arch_cpa_can_split_leaf(const struct cpa_leaf *leaf)
 	return true;
 }
 
-int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table);
+int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table,
+			unsigned long *size);
 #define arch_cpa_split_leaf arch_cpa_split_leaf
 
 void arch_cpa_collapse(struct cpa_data *cpa);

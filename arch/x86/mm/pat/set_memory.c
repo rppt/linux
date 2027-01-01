@@ -833,7 +833,8 @@ bool arch_cpa_can_split_leaf(const struct cpa_leaf *leaf)
 	       leaf->level == PGTABLE_LEVEL_PUD;
 }
 
-int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table)
+int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table,
+			unsigned long *size)
 {
 	struct page *base = virt_to_page(table);
 	unsigned long pfn = leaf->pfn;
@@ -842,7 +843,8 @@ int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table)
 	pgprot_t prot;
 	unsigned int i;
 
-	pfninc = pgtable_level_size(leaf->level + 1) >> PAGE_SHIFT;
+	*size = pgtable_level_size(leaf->level + 1);
+	pfninc = *size >> PAGE_SHIFT;
 
 	if (leaf->level == PGTABLE_LEVEL_PMD) {
 		paravirt_alloc_pte(&init_mm, page_to_pfn(base));

@@ -217,7 +217,8 @@ void arch_cpa_free_pgtable(const struct cpa_leaf *leaf, void *table)
 		vmem_crst_free(table);
 }
 
-int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table)
+int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table,
+			unsigned long *size)
 {
 	unsigned long prot = pgprot_val(leaf->prot);
 	unsigned long pa = PFN_PHYS(leaf->pfn);
@@ -226,6 +227,7 @@ int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table)
 	pte_t *ptep = table;
 
 	if (leaf->level == PGTABLE_LEVEL_PMD) {
+		*size = PAGE_SIZE;
 		for (i = 0; i < PTRS_PER_PTE; i++, pa += PAGE_SIZE)
 			set_pte(ptep + i, __pte(pa | prot));
 		pmdp_replace_kernel(leaf->kpte, __pmd(__pa(table) | _SEGMENT_ENTRY),
@@ -233,6 +235,7 @@ int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table)
 		return 0;
 	}
 
+	*size = PMD_SIZE;
 	large = _SEGMENT_ENTRY_LARGE | pte_to_large(prot);
 	for (i = 0; i < PTRS_PER_PMD; i++, pa += PMD_SIZE)
 		set_pmd(pmdp + i, __pmd(pa | large));
@@ -253,6 +256,7 @@ int split_pud_page(pud_t *pudp, unsigned long addr)
 		.addr = addr,
 		.size = PUD_SIZE,
 	};
+	unsigned long size;
 	void *table;
 
 	arch_cpa_decode_leaf(&leaf);
@@ -260,7 +264,7 @@ int split_pud_page(pud_t *pudp, unsigned long addr)
 	if (!table)
 		return -ENOMEM;
 
-	arch_cpa_split_leaf(&leaf, table);
+	arch_cpa_split_leaf(&leaf, table, &size);
 	update_direct_map_count(addr, PMD_SIZE, PTRS_PER_PMD);
 	update_direct_map_count(addr, PUD_SIZE, -1);
 	return 0;

@@ -267,22 +267,10 @@ static bool leaf_is_group(struct cpa_leaf *leaf)
 	return leaf->size != pgtable_level_size(leaf->level);
 }
 
-static void direct_map_count_split(struct cpa_leaf *leaf, void *table)
+static void direct_map_count_split(struct cpa_leaf *leaf, unsigned long size)
 {
-	struct cpa_leaf split = { .kpte = table };
-	unsigned long size;
-
 	if (direct_map_addr(leaf->pfn) != leaf->addr)
 		return;
-
-	if (leaf_is_group(leaf)) {
-		size = pgtable_level_size(leaf->level);
-	} else {
-		/* The table may map groups, its first entry tells their size */
-		leaf_set_level(&split, leaf->addr, leaf->level + 1);
-		arch_cpa_decode_leaf(&split);
-		size = split.size;
-	}
 
 	direct_map_count_update(leaf->size, -1);
 	direct_map_count_update(size, leaf->size / size);
@@ -303,6 +291,7 @@ static void direct_map_count_split(struct cpa_leaf *leaf, void *table)
 static int split_leaf(struct cpa_leaf *leaf, struct cpa_flush_info *flush)
 {
 	void *table = NULL;
+	unsigned long size;
 	int ret;
 
 	if (!arch_cpa_can_split_leaf(leaf))
@@ -314,12 +303,12 @@ static int split_leaf(struct cpa_leaf *leaf, struct cpa_flush_info *flush)
 			return PTR_ERR(table);
 	}
 
-	ret = arch_cpa_split_leaf(leaf, table);
+	ret = arch_cpa_split_leaf(leaf, table, &size);
 	if (ret)
 		goto free_table;
 
 	flush->split = true;
-	direct_map_count_split(leaf, table);
+	direct_map_count_split(leaf, size);
 	leaf_stat_inc(leaf, LEAF_SPLIT);
 	return 0;
 

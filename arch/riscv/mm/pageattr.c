@@ -118,7 +118,8 @@ bool arch_cpa_can_split_leaf(const struct cpa_leaf *leaf)
 	return pgtable_level_size(leaf->level) != PGDIR_SIZE;
 }
 
-int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table)
+int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table,
+			unsigned long *size)
 {
 	enum pgtable_level level = leaf->level;
 	unsigned long pfn = leaf->pfn, pfninc;
@@ -127,7 +128,8 @@ int arch_cpa_split_leaf(const struct cpa_leaf *leaf, void *table)
 	pte_t *ptep = table;
 	int i;
 
-	pfninc = pgtable_level_size(level + 1) >> PAGE_SHIFT;
+	*size = pgtable_level_size(level + 1);
+	pfninc = *size >> PAGE_SHIFT;
 	for (i = 0; i < PTRS_PER_PTE; i++, pfn += pfninc)
 		set_pte(ptep + i, pfn_pte(pfn, prot));
 
